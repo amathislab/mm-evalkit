@@ -140,6 +140,19 @@ def test_compare_samples_pairs_by_subject_id_not_position():
     assert all(r["n"] == len(SUBJECTS) - 1 and r["n_nonzero"] == 0 for r in rows)
 
 
+def test_compare_samples_averages_only_channels_measured_on_both_sides():
+    """A channel missing from one condition must not shift that condition's mean."""
+    rng = np.random.default_rng(3)
+    values = rng.normal(0.6, 0.2, (len(SUBJECTS), len(JOINTS)))
+    degenerate = values.copy()
+    degenerate[:, 0] = np.nan  # e.g. a constant policy signal has no correlation
+
+    outcome = compare_samples(_samples(degenerate), _samples(values), unit_name="subject")
+
+    assert outcome["across subjects"]["n"] == len(SUBJECTS)
+    assert outcome["across subjects"]["n_nonzero"] == 0
+
+
 def test_compare_per_channel_skips_metrics_without_a_breakdown():
     """RSA's single column *is* the summary over muscles, so it gets no per-muscle test."""
     rng = np.random.default_rng(1)

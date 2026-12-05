@@ -13,8 +13,9 @@ exact test (see the resolution note below). The matrix is read in two ways:
 
 * **across units** (``across subjects``) -- average each condition
   over the channels first, leaving one number per unit, and pair the two conditions
-  unit by unit. One test per comparison. Answers "is A closer to the humans than B,
-  subject for subject?".
+  unit by unit. Both averages of a unit cover the same channels: those finite in
+  both conditions. One test per comparison. Answers "is A closer to the humans
+  than B, subject for subject?".
 * **per channel** (``per joint`` / ``per muscle``) -- do *not* average over the
   channels: run the same paired-over-units test separately on each joint / muscle, and
   Holm-correct across the channels of that one comparison. Answers "*which* joints and
@@ -202,17 +203,24 @@ def _shared_unit_indices(a: MetricSamples, b: MetricSamples):
 def compare_samples(a: MetricSamples, b: MetricSamples, unit_name="subject"):
     """The channel-averaged Wilcoxon test for one pair of conditions.
 
-    Restricted to the units present in both conditions, and averaging each
-    condition over its own channels.
+    Restricted to the units and channels present in both conditions. Each unit
+    is averaged over the channels finite on *both* sides, so a channel missing
+    from one condition only (a constant signal has no correlation) drops out of
+    both means instead of shifting one of them.
 
     Returns ``{f"across {unit_name}s": result}``.
     """
     index_a, index_b = _shared_unit_indices(a, b)
+    b_channels = set(b.channels)
+    shared = [c for c in a.channels if c in b_channels]
+    values_a = a.values[np.ix_(index_a, [a.channels.index(c) for c in shared])]
+    values_b = b.values[np.ix_(index_b, [b.channels.index(c) for c in shared])]
+    paired = np.isfinite(values_a) & np.isfinite(values_b)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         by_unit = paired_wilcoxon(
-            np.nanmean(a.values[index_a], axis=1),
-            np.nanmean(b.values[index_b], axis=1),
+            np.nanmean(np.where(paired, values_a, np.nan), axis=1),
+            np.nanmean(np.where(paired, values_b, np.nan), axis=1),
         )
     return {f"across {unit_name}s": by_unit}
 
