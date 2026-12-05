@@ -8,11 +8,15 @@ from collections.abc import Sequence
 
 def _motion_path(trajectory_id: int, motion_list: Sequence[str]) -> str:
     try:
-        return str(motion_list[int(trajectory_id)])
-    except (IndexError, TypeError) as exc:
+        index = int(trajectory_id)
+    except TypeError:
+        index = None
+    # Checked explicitly: Python indexing would wrap a negative id to the end of the list.
+    if index is None or not 0 <= index < len(motion_list):
         raise ValueError(
             f"Trajectory id {trajectory_id!r} is outside the supplied motion list of length {len(motion_list)}."
-        ) from exc
+        )
+    return str(motion_list[index])
 
 
 def subject_from_trajectory(
