@@ -33,6 +33,7 @@ class WangHumanData:
     muscle_names: tuple[str, ...]
     joint_data: FloatArray
     muscle_data: FloatArray
+    subjects: tuple[int, ...]
 
 
 MOVEMENT = "walk_45"
@@ -151,4 +152,5 @@ def load_wang(
         muscle_names=tuple(selected_muscle_names),
         joint_data=np.asarray(joint_data[:, joint_indices, :]),
         muscle_data=np.asarray(muscle_data[:, muscle_indices, :]),
+        subjects=SUBJECTS,
     )

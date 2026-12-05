@@ -67,7 +67,7 @@ def load_human_cohort(config, channels: GaitChannels, muscle_map, subjects, plot
             muscle_map=muscle_map,
         )
         cohort = HumanCohort(
-            all_subjects=[],
+            all_subjects=list(data.subjects),
             joint_names=list(data.joint_names),
             muscle_names=list(data.muscle_names),
             joint_by_step=empty,
@@ -75,7 +75,7 @@ def load_human_cohort(config, channels: GaitChannels, muscle_map, subjects, plot
             earlier_joint_by_step=empty,
             earlier_muscle_by_step=empty,
             omissions=(),
-            subjects=[],
+            subjects=list(data.subjects),
             joint_data=data.joint_data,
             muscle_data=data.muscle_data,
         )
