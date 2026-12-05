@@ -7,9 +7,10 @@ is read and written as ``std = exp(log_std)``, one row per policy and actuator;
 ``plot_gait120_comparison.py --action_std_csv`` draws it beside the muscle panels.
 
 Reading Orbax checkpoints needs ``orbax-checkpoint`` (and JAX), which this
-package does not depend on, so run it from the training environment:
+package does not depend on, so uv adds them for this one command:
 
-    /path/to/training/.venv/bin/python figures/extract_action_std.py \
+    uv run --no-project --python 3.11 --with orbax-checkpoint --with jax --with pyyaml \
+        python figures/extract_action_std.py \
         --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
         --output results/gait120-comparison/action_std.csv
 """

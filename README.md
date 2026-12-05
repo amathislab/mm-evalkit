@@ -199,10 +199,10 @@ rendered with Blender.
 | `figures/extract_action_std.py` | Optional: final learned action std per policy and muscle |
 | `figures/align_rollout.py` | Only for rollouts whose reference trajectory is unaligned (see below) |
 
-The scripts import `mm_evalkit` from an installed package, or from `src/` when
-run inside a checkout. Install the runtime dependencies first
-(`python -m pip install -e .`). `--dataset_dir` and `--kinetics_reference_dir`
-are the two archives from [Gait120 inputs](#gait120-inputs).
+The environment is managed with [uv](https://docs.astral.sh/uv/): `uv run`
+creates `.venv` from `pyproject.toml` and `uv.lock` on first use, so no separate
+install step is needed. `--dataset_dir` and `--kinetics_reference_dir` are the
+two archives from [Gait120 inputs](#gait120-inputs).
 
 ### Reproduce the figure
 
@@ -213,15 +213,15 @@ OUT=results/gait120-comparison
 
 # 1. Analysis. The first run takes several minutes, writes
 #    $OUT/gait120_comparison_cache.pkl and stops, because the poses are missing.
-python figures/plot_gait120_comparison.py \
+uv run python figures/plot_gait120_comparison.py \
   --dataset_dir $G --kinetics_reference_dir $K \
   --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
   --output_dir $OUT --sequence_dir $OUT/sequence
 
 # 2. Poses: one right stride of one rollout episode, with Gait120 mean GRF and
-#    EMG drawn on them. Run with a Python that has mujoco and musclemimic_models
-#    (the MuscleMimic training environment); Blender 4.5 renders the images.
-python figures/render_gait120_sequence.py \
+#    EMG drawn on them. The rollout's exported .mjb model loads only with the
+#    MuJoCo version that wrote it (3.7.0 here); Blender 4.5 renders the images.
+uv run --with mujoco==3.7.0 python figures/render_gait120_sequence.py \
   --blender /path/to/blender \
   --rollout trajectory_data/mm-kinesis-ppo-init-std-grid/std0p1/seed101/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz \
   --episode 1 \
@@ -230,7 +230,7 @@ python figures/render_gait120_sequence.py \
   --output_dir $OUT/sequence
 
 # 3. Figure, reusing the cached analysis. --action_std_csv is optional.
-python figures/plot_gait120_comparison.py \
+uv run python figures/plot_gait120_comparison.py \
   --dataset_dir $G --kinetics_reference_dir $K \
   --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
   --output_dir $OUT --sequence_dir $OUT/sequence \
@@ -246,11 +246,13 @@ YAML on every run. Pass `--refresh` after changing the rollouts or the data.
 every muscle panel, with one dot per policy at its final learned action std for
 that muscle (mean over the group's seeds, with a line spanning them). Without the
 flag the figure is otherwise identical. The CSV is read from each rollout's
-training checkpoint (`checkpoint_path` in the archive), which needs
-`orbax-checkpoint` and JAX, so run it from the training environment:
+training checkpoint (`checkpoint_path` in the archive, relative to the
+repository root). Reading it needs `orbax-checkpoint` and JAX, which mm-evalkit
+does not depend on, so uv adds them for this one command:
 
 ```bash
-/path/to/training/.venv/bin/python figures/extract_action_std.py \
+uv run --no-project --python 3.11 --with orbax-checkpoint --with jax --with pyyaml \
+  python figures/extract_action_std.py \
   --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
   --output $OUT/action_std.csv
 ```
@@ -272,7 +274,20 @@ Policies whose ids differ only by the seed suffix become one trace: profiles
 are averaged over seeds with a ±1 SD band, and each bar is the mean ± SD over
 seeds, with one dot per subject (whisker: its SD over seeds). Seeds of one
 group must share colour, line style and label. A policy without a seed suffix
-is drawn on its own. Then run the three steps above with a new `--output_dir`.
+is drawn on its own.
+
+The 15 retained subjects depend only on which Gait120 subjects have a Trial05
+inverse-dynamics reference, not on the policies (S051, S055, S056, S060 and S118
+have none). A new comparison therefore reuses the existing pose sequence, and
+steps 1 and 3 collapse into one command:
+
+```bash
+uv run python figures/plot_gait120_comparison.py \
+  --dataset_dir $G --kinetics_reference_dir $K \
+  --policy_config_file my_policies.yaml \
+  --output_dir results/gait120-comparison-mine \
+  --sequence_dir results/gait120-comparison/sequence
+```
 
 Each rollout must be a MuscleMimic export of the `GAIT120_TESTING` motion group
 (`fullbody.eval --use_mujoco --export_trajectory --export_kinetics`), with
@@ -280,9 +295,7 @@ muscle commands, touch observations and embedded kinetics. All compared
 rollouts must contain the same ordered motions with identical reference
 trajectories; the analysis checks this before it starts. The poses and their
 overlays depend only on the rollout used for the poses and on the retained
-Gait120 subjects. A new comparison that retains the same subjects (see the
-`retained subjects` line the script prints) can therefore reuse an existing
-`--sequence_dir`.
+Gait120 subjects (the `retained subjects` line the script prints).
 
 Some exports carry an unaligned `episode_N_traj_qpos`, the reference
 trajectory the policy tracks, in which the coupled knee's dependent degrees of
@@ -290,7 +303,7 @@ freedom have not been recomputed. Such an archive fails the
 identical-reference check. Copy an aligned reference into it first:
 
 ```bash
-python figures/align_rollout.py \
+uv run python figures/align_rollout.py \
   --source rollouts/new_policy.npz \
   --reference rollouts/aligned_policy.npz \
   --output rollouts/new_policy_aligned.npz

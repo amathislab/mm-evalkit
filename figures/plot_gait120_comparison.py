@@ -61,7 +61,7 @@ def _ensure_mm_evalkit_importable() -> None:
     if not (source / "mm_evalkit").is_dir():
         raise SystemExit(
             "mm-evalkit is not importable.\n"
-            "Install it with `python -m pip install -e .`, or run this script\n"
+            "Run this script with `uv run python figures/plot_gait120_comparison.py ...`, or\n"
             "from a checkout of the repository so that ../src/mm_evalkit is found."
         )
     sys.path.insert(0, str(source))
@@ -1383,7 +1383,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not (args.sequence_dir / "sequence.json").is_file():
         raise SystemExit(
             f"no pose sequence in {args.sequence_dir}. Render it from the analysis cache, then re-run this command:\n"
-            f"  python figures/render_gait120_sequence.py --blender /path/to/blender --rollout <one rollout .npz> "
+            f"  uv run --with mujoco==3.7.0 python figures/render_gait120_sequence.py --blender /path/to/blender "
+            f"--rollout <one rollout .npz> "
             f"--analysis_cache {cache} --kinetics_reference_dir {args.kinetics_reference_dir} "
             f"--output_dir {args.sequence_dir}"
         )

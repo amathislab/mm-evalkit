@@ -19,8 +19,9 @@ in-place sequence; articulated joint positions are preserved. The manifest
 records each pose's hip projection, so the figure can place every pose exactly
 on its phase tick.
 
-Needs ``mujoco`` and ``musclemimic_models`` (the MuscleMimic training
-environment) for the poses, and Blender (``--blender``) for the rendering.
+Needs Blender (``--blender``). The rollout's exported ``.mjb`` model loads only
+with the MuJoCo version that wrote it, so run with that version, e.g.
+``uv run --with mujoco==3.7.0 python figures/render_gait120_sequence.py ...``.
 """
 
 from __future__ import annotations
