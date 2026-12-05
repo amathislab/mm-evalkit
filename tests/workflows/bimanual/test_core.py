@@ -19,7 +19,9 @@ from mm_evalkit.workflows.bimanual.metrics import (
     _row_correlations,
     _row_rmse,
     pairwise_corr,
+    spearman_brown,
     split_half,
+    split_half_length_ratio,
 )
 from mm_evalkit.workflows.bimanual.models import (
     AnalysisConfig,
@@ -115,6 +117,31 @@ def test_split_half_drops_an_unmatched_final_repetition():
 
     np.testing.assert_allclose(first, [[1.0]])
     np.testing.assert_allclose(second, [[11.0]])
+
+
+def test_split_half_ceiling_is_stepped_up_to_the_full_repetition_count():
+    """With an odd count each half holds n // 2 repetitions; the step-up must reach n.
+
+    The ceilings estimate how closely a second, independent n-repetition average of
+    the same subject would match the scored one, which is simulated directly here.
+    """
+    rng = np.random.default_rng(0)
+    n_cycles = 3
+    signal = np.sin(np.linspace(0.0, 2.0 * np.pi, 100))[None, :]
+    ratio = split_half_length_ratio(n_cycles)
+    ceiling_rmse, ceiling_corr, independent_rmse, independent_corr = [], [], [], []
+    for _ in range(2000):
+        cycles = signal + rng.normal(0.0, 1.0, (n_cycles, 1, 100))
+        replicate = signal + rng.normal(0.0, 1.0, (n_cycles, 1, 100))
+        halves = split_half(cycles)
+        ceiling_rmse.append(_row_rmse(*halves)[0] / np.sqrt(ratio))
+        ceiling_corr.append(spearman_brown(_row_correlations(*halves), ratio)[0])
+        independent_rmse.append(_row_rmse(cycles.mean(axis=0), replicate.mean(axis=0))[0])
+        independent_corr.append(_row_correlations(cycles.mean(axis=0), replicate.mean(axis=0))[0])
+
+    assert ratio == pytest.approx(3.0)
+    assert np.mean(ceiling_rmse) == pytest.approx(np.mean(independent_rmse), rel=0.05)
+    assert np.mean(ceiling_corr) == pytest.approx(np.mean(independent_corr), rel=0.05)
 
 
 def test_period_estimate_is_an_autocorrelation_peak_not_the_window_edge():
