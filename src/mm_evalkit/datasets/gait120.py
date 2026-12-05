@@ -172,7 +172,8 @@ def _load_subject_movement(path: Path) -> Any | None:
     if not path.is_file():
         return None
     try:
-        document = sio.loadmat(path)
+        # Only LevelWalking is used; the file also holds every other locomotion task.
+        document = sio.loadmat(path, variable_names=[MOVEMENT])
     except (OSError, ValueError, NotImplementedError) as exc:
         raise ValueError(f"Could not parse Gait120 EMG file {path}.") from exc
     if MOVEMENT not in document:
