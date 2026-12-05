@@ -19,11 +19,13 @@ imported on first use. Its numba kernels compile on the first call in each proce
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import ModuleType
 
 import numpy as np
+from scipy.spatial.distance import cdist
 
 
 def _as_trajectory_2d(positions: np.ndarray) -> np.ndarray:
@@ -149,6 +151,8 @@ class DTWAlignment:
     Attributes:
         total_cost: Sum of Euclidean distances along the optimal warping path.
         normalized_distance: Mean per-step Euclidean distance ``total_cost / len(path)``.
+            Tied optimal paths can differ in length, so with ties this value can
+            depend on the argument order; ``total_cost`` does not.
         path: Integer index pairs of shape ``(K, 2)`` (``int64``) monotonically mapping
             ``seq_x`` to ``seq_y`` from ``(0, 0)`` to ``(T1 - 1, T2 - 1)``.
     """
@@ -168,28 +172,33 @@ def dtw_alignment(
     """Align two trajectories with Dynamic Time Warping (Sakoe & Chiba, 1978).
 
     The local cost is the Euclidean distance between samples, summed (not squared)
-    along the path. It is computed exactly in NumPy and passed to
+    along the path. It is computed with ``scipy.spatial.distance.cdist`` and passed to
     ``tslearn.metrics.dtw_path_from_metric`` as a precomputed matrix.
 
     Args:
         seq_x: First trajectory of shape ``(T1, D)`` or ``(T1,)``.
         seq_y: Second trajectory of shape ``(T2, D)`` or ``(T2,)``.
-        window: Optional non-negative Sakoe-Chiba radius in steps. For unequal
-            lengths, tslearn widens the band by ``abs(T1 - T2)`` so the endpoint
-            stays reachable. ``None`` leaves the alignment unconstrained.
+        window: Optional non-negative integer Sakoe-Chiba radius in steps. For
+            unequal lengths, tslearn widens the band on one side by ``abs(T1 - T2)``
+            so that the endpoint stays reachable: with ``T1 >= T2`` it allows
+            ``-window <= i - j <= T1 - T2 + window``, and symmetrically otherwise.
+            ``None`` leaves the alignment unconstrained.
         zero_start: If ``True``, subtract each trajectory's initial sample before alignment.
 
     Returns:
         :class:`DTWAlignment` with the total cost, the path-length-normalized
         distance, and the path.
     """
-    if window is not None and int(window) < 0:
-        raise ValueError(f"window must be non-negative or None, got {window}")
+    if window is not None:
+        window = operator.index(window)
+        if window < 0:
+            raise ValueError(f"window must be non-negative or None, got {window}")
     x, y = _validate_trajectory_pair(seq_x, seq_y, zero_start=zero_start)
-    band = {} if window is None else {"global_constraint": "sakoe_chiba", "sakoe_chiba_radius": int(window)}
-    # Direct differences keep identical samples at exactly zero cost; scikit-learn's
-    # Euclidean kernel uses the dot-product expansion and leaves ~1e-10 residuals.
-    cost = np.linalg.norm(x[:, None, :] - y[None, :, :], axis=-1)
+    band = {} if window is None else {"global_constraint": "sakoe_chiba", "sakoe_chiba_radius": window}
+    # cdist subtracts samples directly, so identical samples cost exactly zero, and it
+    # needs no (T1, T2, D) temporary. scikit-learn's Euclidean kernel uses the
+    # dot-product expansion and leaves ~1e-10 residuals.
+    cost = cdist(x, y)
     path, total = _tslearn_metrics().dtw_path_from_metric(cost, metric="precomputed", **band)
     path_arr = np.asarray(path, dtype=np.int64)
     return DTWAlignment(
@@ -242,14 +251,22 @@ def compare_rollout_trajectories(
     time-normalized ``interpolated_euclidean_mean``, the phase-free
     ``discrete_frechet`` distance, and any caller-provided ``custom_measures``
     for quantities such as ``qpos``, ``qvel``, ``site_rpos``, or ``body_rotvec``.
+    All inputs are validated before tslearn (the ``analysis`` extra) is imported
+    for the Fréchet distance.
+
+    The built-in measures use Euclidean distances between samples. They do not wrap
+    angles, and a quantity that mixes units, such as ``qpos`` with a free joint
+    (metres and radians), weights each coordinate by its numeric scale. Compare
+    positions and unwrapped angles as separate quantities.
 
     Args:
         rollout: Non-empty mapping from quantity name to a ``(T1, D)`` or ``(T1,)``
             rollout trajectory.
         reference: Non-empty mapping with exactly the keys of ``rollout``, mapping
             each quantity name to a ``(T2, D)`` or ``(T2,)`` reference trajectory.
-        zero_start_keys: Quantity names whose initial sample is subtracted from
-            both ``rollout[key]`` and ``reference[key]`` before computing metrics.
+        zero_start_keys: Names of ``rollout`` quantities whose initial sample is
+            subtracted from both ``rollout[key]`` and ``reference[key]`` before
+            computing metrics. Unknown names and a bare string raise an error.
         custom_measures: Optional mapping from metric name to a callable
             ``fn(seq_x, seq_y) -> float`` invoked on the validated 2D
             ``(T1, D)`` and ``(T2, D)`` trajectories.
@@ -269,17 +286,25 @@ def compare_rollout_trajectories(
             f"only in rollout: {only_rollout}, only in reference: {only_reference}"
         )
 
+    if isinstance(zero_start_keys, str):
+        raise TypeError("zero_start_keys must be a sequence of quantity names, not a single string.")
     zero_keys = set(zero_start_keys)
-    measures = dict(custom_measures) if custom_measures is not None else {}
-    tslearn_metrics = _tslearn_metrics()
-    summary: dict[str, EntityTrajectoryMetrics] = {}
+    unknown_zero_keys = sorted(zero_keys - rollout_keys)
+    if unknown_zero_keys:
+        raise ValueError(f"zero_start_keys names unknown quantities: {unknown_zero_keys}")
 
+    # Validate all pairs before importing tslearn.
+    pairs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     for key, rollout_seq in rollout.items():
         try:
-            x, y = _validate_trajectory_pair(rollout_seq, reference[key], zero_start=(key in zero_keys))
+            pairs[key] = _validate_trajectory_pair(rollout_seq, reference[key], zero_start=(key in zero_keys))
         except ValueError as exc:
             raise ValueError(f"Invalid trajectory pair for key {key!r}: {exc}") from exc
 
+    measures = dict(custom_measures) if custom_measures is not None else {}
+    tslearn_metrics = _tslearn_metrics()
+    summary: dict[str, EntityTrajectoryMetrics] = {}
+    for key, (x, y) in pairs.items():
         if x.shape[0] == y.shape[0]:
             euclidean = float(np.mean(np.linalg.norm(x - y, axis=-1)))
             interpolated_euclidean = euclidean

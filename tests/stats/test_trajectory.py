@@ -41,12 +41,17 @@ def _naive_frechet_distance(x: np.ndarray, y: np.ndarray) -> float:
     return float(ca[-1, -1])
 
 
-def _naive_dtw_cost(x: np.ndarray, y: np.ndarray) -> float:
+def _naive_dtw_cost(x: np.ndarray, y: np.ndarray, radius: int | None = None) -> float:
     d = np.linalg.norm(x[:, None, :] - y[None, :, :], axis=-1)
-    acc = np.full((d.shape[0] + 1, d.shape[1] + 1), np.inf)
+    t1, t2 = d.shape
+    acc = np.full((t1 + 1, t2 + 1), np.inf)
     acc[0, 0] = 0.0
-    for i in range(1, d.shape[0] + 1):
-        for j in range(1, d.shape[1] + 1):
+    for i in range(1, t1 + 1):
+        for j in range(1, t2 + 1):
+            # Sakoe-Chiba band as documented in dtw_alignment, widened on one side by abs(T1 - T2).
+            offset = i - j if t1 >= t2 else j - i
+            if radius is not None and not -radius <= offset <= abs(t1 - t2) + radius:
+                continue
             acc[i, j] = d[i - 1, j - 1] + min(acc[i - 1, j], acc[i - 1, j - 1], acc[i, j - 1])
     return float(acc[-1, -1])
 
@@ -181,7 +186,6 @@ def test_symmetry_triangle_inequality_and_zero_start_translation() -> None:
     assert align_zero.coupling.shape == (x_base.shape[0], 2)
 
 
-@requires_tslearn
 def test_input_validation_errors() -> None:
     valid = np.ones((6, 3))
 
@@ -210,6 +214,10 @@ def test_input_validation_errors() -> None:
         compare_rollout_trajectories({"qpos": valid, "qvel": valid}, {"qpos": valid, "site_rpos": valid})
     with pytest.raises(ValueError, match="site_rpos"):
         compare_rollout_trajectories({"site_rpos": np.ones((6, 3))}, {"site_rpos": np.ones((6, 4))})
+    with pytest.raises(TypeError, match="single string"):
+        compare_rollout_trajectories({"qpos": valid}, {"qpos": valid}, zero_start_keys="qpos")
+    with pytest.raises(ValueError, match="unknown quantities"):
+        compare_rollout_trajectories({"qpos": valid}, {"qpos": valid}, zero_start_keys=("qpos_typo",))
 
 
 @requires_tslearn
@@ -301,6 +309,14 @@ def test_dtw_alignment_time_warped_reaches_and_sakoe_chiba_band() -> None:
     for t1, t2 in [(1, 7), (9, 4), (23, 31)]:
         x, y = rng.normal(size=(t1, 3)), rng.normal(size=(t2, 3))
         assert dtw_distance(x, y, normalize=False) == pytest.approx(_naive_dtw_cost(x, y), rel=1e-12)
+    # With unequal lengths, the band matches the masked brute force, and it binds in at least one case.
+    band_binds = []
+    for t1, t2, radius in [(9, 5, 0), (25, 40, 1), (40, 30, 2)]:
+        x, y = rng.normal(size=(t1, 2)), rng.normal(size=(t2, 2))
+        banded = _naive_dtw_cost(x, y, radius)
+        assert dtw_distance(x, y, window=radius, normalize=False) == pytest.approx(banded, rel=1e-12)
+        band_binds.append(banded > _naive_dtw_cost(x, y) + 1e-9)
+    assert any(band_binds)
 
     # A time-stretched copy of the same path is close; a spatially shifted one is not.
     shifted = slow + np.array([0.0, 0.20, 0.0])
@@ -318,6 +334,8 @@ def test_dtw_alignment_time_warped_reaches_and_sakoe_chiba_band() -> None:
 
     with pytest.raises(ValueError, match="non-negative"):
         dtw_distance(fast, slow, window=-1)
+    with pytest.raises(TypeError):
+        dtw_distance(fast, slow, window=2.9)
 
 
 def test_frechet_and_dtw_name_the_analysis_extra_without_tslearn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -326,3 +344,8 @@ def test_frechet_and_dtw_name_the_analysis_extra_without_tslearn(monkeypatch: py
         discrete_frechet_distance(np.zeros((3, 2)), np.ones((4, 2)))
     with pytest.raises(ImportError, match=r"mm-evalkit\[analysis\]"):
         dtw_distance(np.zeros((3, 2)), np.ones((4, 2)))
+    with pytest.raises(ImportError, match=r"mm-evalkit\[analysis\]"):
+        compare_rollout_trajectories({"qpos": np.zeros((3, 2))}, {"qpos": np.ones((4, 2))})
+    # Invalid input is reported before the missing extra.
+    with pytest.raises(ValueError, match="qpos"):
+        compare_rollout_trajectories({"qpos": np.ones((2, 3, 4))}, {"qpos": np.ones((2, 3))})
