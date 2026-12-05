@@ -12,18 +12,21 @@ from pathlib import Path
 import numpy as np
 
 from mm_evalkit.datasets.gait120 import Gait120_muscle_map, Gait120_muscle_names
+from mm_evalkit.datasets.gait120_kinetics import EXTENDED_TORQUE_JOINTS, TORQUE_JOINTS, load_gait120_kinetics_trial
 from mm_evalkit.datasets.wang import Wang_muscle_map
 
 from . import diagnostics, human_data, kinetics_data, policy_data
 from .channels import (
     common_joint_names,
     common_muscle_names,
+    gait120_extended_joint_names,
     joint_names_myo,
     muscle_names_myo,
 )
 from .config import FullBodyConfig
 from .constants import MOTION_SETS
 from .motion_identity import subject_from_trajectory
+from .retargeted import _trc_stride_times, load_retargeted_joint_profiles
 from .rollout_validation import validate_policy_rollouts
 from .state import GaitAnalysis, GaitChannels, PlotStyle
 
@@ -36,13 +39,14 @@ def required_indices(requested, available, *, signal: str) -> list[int]:
     return [available.index(name) for name in requested]
 
 
-def build_channels(dataset_name: str) -> GaitChannels:
+def build_channels(dataset_name: str, *, extended: bool = False) -> GaitChannels:
     """Select the joint and muscle channels this dataset can be compared on.
 
     Gait120 records every muscle that has a MyoFullBody counterpart; Wang is
-    compared on the subset both datasets share.
+    compared on the subset both datasets share. ``extended`` adds the Gait120
+    subtalar and MTP angles.
     """
-    joint_names = list(common_joint_names)
+    joint_names = list(gait120_extended_joint_names if extended else common_joint_names)
     muscle_names = list(Gait120_muscle_names if dataset_name == "Gait120" else common_muscle_names)
     return GaitChannels(
         joint_names=tuple(joint_names),
@@ -93,11 +97,11 @@ def load_gait_analysis(config: FullBodyConfig) -> GaitAnalysis:
     """Validate every configured input, then load the rollouts and human data."""
     policy_specs = config.load_policies()
     output_dir = prepare_output_dir(config)
-    channels = build_channels(config.dataset_name)
+    channels = build_channels(config.dataset_name, extended=config.extended_channels)
     muscle_map = Gait120_muscle_map if config.dataset_name == "Gait120" else Wang_muscle_map
     motion_list = MOTION_SETS[config.motion_set_name] if config.motion_set_name is not None else None
 
-    validate_policy_rollouts(
+    reference_motions = validate_policy_rollouts(
         policy_specs,
         subject_based=config.subject_based,
         motion_count=(len(motion_list) if motion_list is not None else None),
@@ -112,6 +116,7 @@ def load_gait_analysis(config: FullBodyConfig) -> GaitAnalysis:
             policy,
             subject_based=config.subject_based,
             motion_list=motion_list,
+            muscle_signal=config.muscle_signal,
         )
         for policy in policy_specs
     ]
@@ -126,7 +131,30 @@ def load_gait_analysis(config: FullBodyConfig) -> GaitAnalysis:
         policies,
         reference_dir=config.kinetics_reference_dir,
         motion_list=motion_list,
+        kinetics_window=config.kinetics_window,
+        torque_joints=EXTENDED_TORQUE_JOINTS if config.extended_channels else TORQUE_JOINTS,
+        aligned_channels=channels if config.shared_simulated_stride else None,
+        muscle_signal=config.muscle_signal,
     )
+    retargeted_joint_by_step = {}
+    if config.kinematics_source == "mfb-retargeted":
+        reference_paths = None
+        if config.shared_simulated_stride:
+            if kinetics is None:
+                raise ValueError("Force-plate-aligned retargeted cycles require Gait120 kinetics.")
+            reference_paths = kinetics.reference_paths
+        retargeted_joint_by_step = load_retargeted_joint_profiles(
+            config.dataset_dir,
+            motion_list,
+            reference_motions,
+            channels,
+            cohort.joint_by_step,
+            force_plate_reference_paths=reference_paths,
+            kinetics_window=config.kinetics_window,
+        )
+        if config.shared_simulated_stride:
+            _align_step02_emg(cohort, config.dataset_dir, motion_list, reference_paths)
+    del reference_motions
     kinetics_data.write_kinetics_omission_audit(policies, output_dir)
 
     analysis = GaitAnalysis(
@@ -139,7 +167,33 @@ def load_gait_analysis(config: FullBodyConfig) -> GaitAnalysis:
         motion_list=motion_list,
         muscle_map=muscle_map,
         kinetics=kinetics,
+        retargeted_joint_by_step=retargeted_joint_by_step,
     )
     human_data.choose_plot_subjects(cohort, analysis.style.max_plot_subjects)
     diagnostics.build_and_save_gait_count_table(analysis)
     return analysis
+
+
+def _align_step02_emg(cohort, dataset_dir, motion_list, reference_paths):
+    """Sample the released Step02 EMG on the matched force-plate phase grid."""
+    motions = {Path(motion).parts[2]: Path(motion).parts[1:-1] for motion in motion_list}
+    aligned = {}
+    for path in reference_paths:
+        reference = load_gait120_kinetics_trial(path, window="right_stride")
+        emg = cohort.muscle_by_step.get(reference.subject, {}).get(1)
+        if emg is None:
+            continue
+        subject = f"S{reference.subject:03d}"
+        group, _, *trial_parts = motions[subject]
+        source = dataset_dir / group / subject / "MotionCapture" / Path(*trial_parts)
+        _, (_, (emg_start, emg_end)) = _trc_stride_times(source)
+        start, end = reference.gait_windows[0]
+        time = reference.time - reference.time[0]
+        target = np.linspace(time[start], time[end - 1], 100)
+        source_time = np.linspace(emg_start, emg_end, emg.shape[1])
+        target = np.where(np.isclose(target, emg_start), emg_start, target)
+        target = np.where(np.isclose(target, emg_end), emg_end, target)
+        aligned[reference.subject] = {
+            0: np.stack([np.interp(target, source_time, channel, left=np.nan, right=np.nan) for channel in emg])
+        }
+    cohort.muscle_by_step = aligned

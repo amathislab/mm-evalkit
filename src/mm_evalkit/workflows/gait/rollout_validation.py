@@ -12,6 +12,8 @@ from mm_evalkit.policies import PolicySpec
 
 from .world_grf import load_world_grf
 
+ROLLOUT_DT = 0.01
+
 EPISODE_FIELDS = (
     "traj_id",
     "traj_length",
@@ -20,6 +22,15 @@ EPISODE_FIELDS = (
     "muscle_activations",
     "touch_observations",
 )
+# Later MyoFullBody exports renamed the elbow hinges; the qpos layout is unchanged,
+# so the new names are read as the canonical ones in joint_names_myo.
+JOINT_NAME_ALIASES = {"elbow_flexion_r": "elbow_flex_r", "elbow_flexion_l": "elbow_flex_l"}
+
+
+def canonical_joint_names(raw: Any) -> tuple[str, ...]:
+    return tuple(JOINT_NAME_ALIASES.get(str(name), str(name)) for name in np.asarray(raw))
+
+
 KINETICS_TOP_LEVEL_FIELDS = (
     "kinetics_sample_phase",
     "generalized_actuator_force_joint_names",
@@ -150,12 +161,12 @@ def validate_rollout_archive(
         dt = float(np.asarray(archive["dt"]).item())
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Rollout archive {source} has a non-scalar dt.") from exc
-    if not np.isfinite(dt) or not np.isclose(dt, 0.01):
+    if not np.isfinite(dt) or not np.isclose(dt, ROLLOUT_DT):
         raise ValueError(f"Rollout archive {source} must use dt=0.01 s, got {dt!r}.")
     raw_names = np.asarray(archive["joint_names"])
     if raw_names.ndim != 1 or not len(raw_names):
         raise ValueError(f"Rollout archive {source} joint_names must be a non-empty vector.")
-    joint_names = tuple(str(name) for name in raw_names)
+    joint_names = canonical_joint_names(raw_names)
     if any(not name for name in joint_names) or len(set(joint_names)) != len(joint_names):
         raise ValueError(f"Rollout archive {source} joint_names must be non-empty and unique.")
     if expected_joint_names is not None and joint_names != expected_joint_names:
@@ -281,13 +292,13 @@ def validate_policy_rollouts(
     expected_joint_width: int,
     expected_activation_width: int,
     expected_motion_group: str | None,
-) -> None:
+) -> tuple[tuple[int, np.ndarray], ...]:
     """Require every policy to use the same ordered reference cohort.
 
     A multi-policy comparison is only interpretable when episode ``i`` denotes
     the same trajectory in every archive.  This preflight compares trajectory
     IDs and the complete reference waveform, in addition to validating each
-    archive's schema.
+    archive's schema. Return the common trajectory IDs and reference frames.
     """
     baseline_policy: str | None = None
     baseline_joint_names: tuple[str, ...] | None = None
@@ -317,7 +328,7 @@ def validate_policy_rollouts(
                     f"{motion_group!r}, expected {expected_motion_group!r}."
                 )
 
-            joint_names = tuple(str(name) for name in np.asarray(archive["joint_names"]))
+            joint_names = canonical_joint_names(archive["joint_names"])
             references = tuple(
                 (
                     _integer_scalar(archive, f"episode_{episode}_traj_id", source),
@@ -362,3 +373,7 @@ def validate_policy_rollouts(
                 "in trajectory ID or reference waveform for episode(s) "
                 f"{mismatches}."
             )
+
+    if baseline_references is None:
+        raise ValueError("At least one policy rollout is required.")
+    return baseline_references

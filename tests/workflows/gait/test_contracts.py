@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from mm_evalkit.policies import PolicySpec
-from mm_evalkit.workflows.gait.human_data import (
-    use_reference_as_joint_ground_truth,
-)
+from mm_evalkit.workflows.gait.human_data import select_gait_subset
+from mm_evalkit.workflows.gait.metrics import compute_human_to_model_metrics_per_subject
+from mm_evalkit.workflows.gait.retargeted import load_retargeted_joint_profiles
 from mm_evalkit.workflows.gait.rollout_validation import (
     validate_policy_rollouts,
 )
+from mm_evalkit.workflows.gait.state import PolicyCycles
 
-from .conftest import make_analysis, make_channels, make_cohort, make_run
+from .conftest import make_analysis, make_channels, make_cohort, make_config, make_run
 
 
 def _write_rollout(
@@ -75,20 +75,59 @@ def test_policy_rollout_motion_group_is_explicit_provenance(tmp_path):
         _validate([_policy("policy", path)])
 
 
-def test_mfb_reference_rejects_policy_dependent_segmentations():
-    """Two policies segmenting the same subject differently is an error, not an average."""
-    reference = np.zeros((2, 100))
-
-    def policy_run(label, subject_reference):
-        run = make_run(label)
-        run.profiles = replace(run.profiles, per_subject_joint_ref={11: subject_reference})
-        return run
-
-    analysis = make_analysis(
-        policies=[policy_run("first", reference), policy_run("second", reference + 1.0)],
-        cohort=make_cohort([11], joints=["hip", "knee"]),
-        channels=make_channels(["hip", "knee"], ["m1"]),
+def test_retargeted_profiles_follow_the_source_trc_boundary(tmp_path):
+    trial = tmp_path / "Gait120_011_to_020/S011/MotionCapture/LevelWalking/TRC/Trial05"
+    trial.mkdir(parents=True)
+    for step, start, count in ((1, 100, 111), (2, 210, 101)):
+        (trial / f"Step{step:02d}.trc").write_text(
+            f"PathFileType\nDataRate NumFrames OrigDataStartFrame\n100 {count} {start}\n",
+            encoding="utf-8",
+        )
+    qpos = np.zeros((204, 7))
+    qpos[:, 6] = np.deg2rad(np.arange(len(qpos)))
+    profiles = load_retargeted_joint_profiles(
+        tmp_path,
+        ("Gait120_EMG/Gait120_011_to_020/S011/LevelWalking/TRC/Trial05/AllSteps_stageii",),
+        ((0, qpos), (0, qpos)),
+        make_channels(joints=["hip"]),
+        {11: {}},
     )
 
-    with pytest.raises(ValueError, match="differs between policy"):
-        use_reference_as_joint_ground_truth(analysis)
+    assert tuple(profiles[11]) == (0, 1)
+    np.testing.assert_allclose(profiles[11][0][0, [0, -1]], [0, 106])
+    np.testing.assert_allclose(profiles[11][1][0, [0, -1]], [106, 203])
+
+
+def test_shared_mfb_reference_and_scores_are_stable_when_adding_a_policy():
+    reference = np.arange(300, dtype=float).reshape(3, 100)
+    muscle = np.broadcast_to(np.linspace(0, 1, 100), (4, 100))
+    first = make_run(
+        "first",
+        cycles=PolicyCycles(
+            reference[None], reference[None], muscle[None], np.array([11]), np.array([5]), np.array([0])
+        ),
+    )
+    second = make_run(
+        "second",
+        cycles=PolicyCycles(
+            reference[None], reference[None] + 100, muscle[None], np.array([11]), np.array([5]), np.array([1])
+        ),
+    )
+
+    def evaluate(policies):
+        analysis = make_analysis(
+            policies=policies,
+            cohort=make_cohort([11], by_step=({11: {0: reference}}, {11: {0: muscle}})),
+            config=make_config(kinematics_source="mfb-retargeted"),
+        )
+        analysis.retargeted_joint_by_step = {11: {0: reference, 1: reference + 10}}
+        select_gait_subset(analysis, None)
+        compute_human_to_model_metrics_per_subject(analysis)
+        return analysis.human.joint_data.copy(), dict(first.per_subject.joint_rmse)
+
+    target, scores = evaluate([first])
+    added_target, added_scores = evaluate([first, second])
+
+    np.testing.assert_array_equal(target, [reference + 5])
+    np.testing.assert_array_equal(target, added_target)
+    assert scores == added_scores

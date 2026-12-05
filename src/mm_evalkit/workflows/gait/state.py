@@ -420,6 +420,7 @@ class GaitAnalysis:
     wilcoxon: WilcoxonResults | None = None
     gait_count_table: pd.DataFrame | None = None
     kinetics_human_metrics: KineticsHumanToHumanMetrics | None = None
+    retargeted_joint_by_step: dict[int, dict[int, FloatArray]] = field(default_factory=dict)
 
     @property
     def dataset_name(self) -> str:
