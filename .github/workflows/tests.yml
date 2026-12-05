@@ -1,0 +1,67 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install pre-commit
+        run: python -m pip install --disable-pip-version-check "pre-commit>=3.8,<4"
+
+      # The hooks pin the Ruff version, so lint results do not change with new Ruff releases.
+      - name: Run every pre-commit hook
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The minimum supported version and a recent one with wheels for every dependency.
+        python-version: ["3.11", "3.14"]
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install mm-evalkit with its development tools
+        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+
+      # MUJOCO_GL stays unset, so the Linux default (egl) is imported. No test creates
+      # a GL context, and MuJoCo defers a missing EGL library until one is created.
+      - name: Run the tests
+        run: pytest -q
