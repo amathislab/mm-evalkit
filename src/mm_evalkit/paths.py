@@ -19,9 +19,14 @@ DATASET_PATH_KEYS = {
 }
 
 
+def _set(value: str | None) -> str | None:
+    """Treat an empty or whitespace-only setting as unset; ``Path("")`` is the cwd."""
+    return value if value is not None and value.strip() else None
+
+
 def config_path() -> Path:
     """Return the configured YAML path, even when it does not exist yet."""
-    return Path(os.environ.get(CONFIG_PATH_ENV, DEFAULT_CONFIG_PATH)).expanduser()
+    return Path(_set(os.environ.get(CONFIG_PATH_ENV)) or DEFAULT_CONFIG_PATH).expanduser()
 
 
 def load_path_config(path: str | Path | None = None) -> dict[str, str]:
@@ -50,6 +55,8 @@ def resolve_dataset_path(
 
     The exact resolved absolute path is returned so callers can store it in
     their run manifest. No dataset-specific directory guessing is performed.
+    An empty environment or YAML value counts as unset; an empty explicit
+    value is an error, because it usually comes from an unset shell variable.
     """
     normalized = dataset.strip().casefold()
     try:
@@ -58,13 +65,15 @@ def resolve_dataset_path(
         supported = ", ".join(sorted(set(DATASET_PATH_KEYS)))
         raise KeyError(f"Unknown dataset {dataset!r}; choose one of: {supported}") from exc
 
+    if isinstance(explicit, str) and not explicit.strip():
+        raise ValueError(f"The {dataset} data path given as an argument is empty.")
     configured = explicit
     source = "explicit argument"
     if configured is None:
-        configured = os.environ.get(key)
+        configured = _set(os.environ.get(key))
         source = f"environment variable {key}"
     if configured is None:
-        configured = load_path_config().get(key)
+        configured = _set(load_path_config().get(key))
         source = f"{config_path()} key {key}"
     if configured is None:
         raise FileNotFoundError(
