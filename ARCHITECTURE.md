@@ -45,7 +45,7 @@ workflows/        gait and bimanual orchestration
        +-------------------+
        v                   v
 datasets/               stats/
-human-data readers      RSA, Wilcoxon, report figures
+human-data readers      RSA, Wilcoxon, trajectory distances, report figures
 ```
 
 - `datasets/` owns released-data schemas, channel maps, units, and motion
@@ -105,6 +105,7 @@ mm_evalkit/
 ├── stats/
 │   ├── rsa.py                  # representational similarity
 │   ├── wilcoxon.py             # paired tests and Holm correction
+│   ├── trajectory.py           # Fréchet, DTW and rollout trajectory distances
 │   └── report.py               # statistical figures
 ├── rendering/
 │   ├── models.py               # RenderClip and shared records
