@@ -202,17 +202,24 @@ def _shared_unit_indices(a: MetricSamples, b: MetricSamples):
 def compare_samples(a: MetricSamples, b: MetricSamples, unit_name="subject"):
     """The channel-averaged Wilcoxon test for one pair of conditions.
 
-    Restricted to the units present in both conditions, and averaging each
-    condition over its own channels.
+    Restricted to the units and channels present in both conditions. Each unit
+    is averaged over the channels finite on *both* sides, so a channel missing
+    from one condition only (a constant signal has no correlation) drops out of
+    both means instead of shifting one of them.
 
     Returns ``{f"across {unit_name}s": result}``.
     """
     index_a, index_b = _shared_unit_indices(a, b)
+    b_channels = set(b.channels)
+    shared = [c for c in a.channels if c in b_channels]
+    values_a = a.values[np.ix_(index_a, [a.channels.index(c) for c in shared])]
+    values_b = b.values[np.ix_(index_b, [b.channels.index(c) for c in shared])]
+    paired = np.isfinite(values_a) & np.isfinite(values_b)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         by_unit = paired_wilcoxon(
-            np.nanmean(a.values[index_a], axis=1),
-            np.nanmean(b.values[index_b], axis=1),
+            np.nanmean(np.where(paired, values_a, np.nan), axis=1),
+            np.nanmean(np.where(paired, values_b, np.nan), axis=1),
         )
     return {f"across {unit_name}s": by_unit}
 
