@@ -230,7 +230,6 @@ def _render_rollout(tmp_path: Path, **overrides) -> Path:
     [
         ({"dt": np.array(0.02)}, 2, "dt must be 0.01"),
         ({}, 0, "but the render requested 'P11_ArmSwing_Slow'"),
-        ({"motion_group": np.array("GAIT120_TESTING")}, 2, "not an ULTRA-MoCap motion group"),
     ],
 )
 def test_render_rejects_a_rollout_that_does_not_match_the_trial(tmp_path, override, requested, message):
@@ -245,12 +244,37 @@ def test_render_rejects_a_rollout_that_does_not_match_the_trial(tmp_path, overri
         )
 
 
-def test_render_warns_that_an_untagged_rollout_cannot_be_checked(tmp_path):
-    path = _render_rollout(tmp_path, motion_group=np.array(""))
+class _StopRenderError(Exception):
+    """Raised right after prepare_clip's rollout checks; the rest of the render is not under test."""
 
-    # The fixture is flat, so segmentation fails after the warning.
-    with pytest.warns(UserWarning, match="records no motion_group"), pytest.raises(RuntimeError, match="segment"):
+
+@pytest.fixture
+def stop_after_rollout_checks(monkeypatch):
+    def stop(*args):
+        raise _StopRenderError
+
+    monkeypatch.setattr("mm_evalkit.workflows.bimanual.render.movement_from_trial_stem", stop)
+
+
+@pytest.mark.usefixtures("stop_after_rollout_checks")
+@pytest.mark.parametrize(
+    ("motion_group", "message"),
+    [("", "records no motion_group"), ("GAIT120_TESTING", "not an ULTRA-MoCap group")],
+)
+def test_render_warns_when_the_trial_cannot_be_checked(tmp_path, motion_group, message):
+    path = _render_rollout(tmp_path, motion_group=np.array(motion_group))
+
+    with pytest.warns(UserWarning, match=message), pytest.raises(_StopRenderError):
         prepare_clip(trajectory_path=path, episode=0, trial_stem="P11_ArmSwing_Slow", dataset_dir=tmp_path)
+
+
+@pytest.mark.usefixtures("stop_after_rollout_checks")
+def test_render_compares_trial_stems_like_the_emg_lookup(tmp_path):
+    # traj_id 2 is P11_ArmSwing_Fast; find_preprocessed_emg also ignores case.
+    with pytest.raises(_StopRenderError):
+        prepare_clip(
+            trajectory_path=_render_rollout(tmp_path), episode=0, trial_stem="p11_armswing_fast", dataset_dir=tmp_path
+        )
 
 
 def test_policy_comparison_requires_identical_reference_episodes(tmp_path):

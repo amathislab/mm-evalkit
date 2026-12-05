@@ -34,22 +34,20 @@ TENDON_COLORS = (
 def _check_trial_stem(archive, metadata, episode: int, trial_stem: str) -> None:
     """Fail when the archive's own provenance names a different trial.
 
-    Archives without ``motion_group`` cannot be checked: their ``traj_id`` only
-    has a meaning relative to the motion group used for the export.
+    ``traj_id`` only has a meaning relative to the motion group used for the
+    export, so an archive without a known ULTRA-MoCap ``motion_group`` is not checked.
     """
     group = _embedded_motion_group(archive, metadata.path)
-    if group is None:
+    if group not in ULTRAMOCAP_MOTION_SETS:
+        reason = "no motion_group," if group is None else f"motion_group {group!r}, not an ULTRA-MoCap group,"
         warnings.warn(
-            f"{metadata.path} records no motion_group, so episode {episode} cannot be "
-            f"checked against trial {trial_stem!r}.",
+            f"{metadata.path} records {reason} so episode {episode} cannot be checked against trial {trial_stem!r}.",
             stacklevel=3,
         )
         return
-    motion_paths = ULTRAMOCAP_MOTION_SETS.get(group)
-    if motion_paths is None:
-        raise ValueError(f"{metadata.path}: motion_group {group!r} is not an ULTRA-MoCap motion group.")
-    recorded = resolve_trial_stems(archive, metadata, motion_paths, episodes=(episode,))[episode]
-    if recorded != trial_stem:
+    recorded = resolve_trial_stems(archive, metadata, ULTRAMOCAP_MOTION_SETS[group], episodes=(episode,))[episode]
+    # find_preprocessed_emg matches stems case-insensitively.
+    if recorded.casefold() != trial_stem.casefold():
         raise ValueError(
             f"Episode {episode} of {metadata.path} is {recorded!r} in {group}, but the render requested {trial_stem!r}."
         )
