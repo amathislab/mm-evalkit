@@ -4,7 +4,6 @@ from mm_evalkit.workflows.bimanual.segmentation import MOVEMENT_CRITICAL_JOINT
 
 CONTROL_FREQUENCY_HZ = 100.0
 CONTROL_TIMESTEP = 1.0 / CONTROL_FREQUENCY_HZ
-SPLIT_HALF_RMSE_FACTOR = 2.0**-0.5
 
 EMG_MUSCLE_GROUPS = {
     "IM EMG4": ("Biceps Brachii", ("BIClong", "BICshort")),

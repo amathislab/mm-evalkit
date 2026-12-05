@@ -19,7 +19,9 @@ from mm_evalkit.workflows.bimanual.metrics import (
     _row_correlations,
     _row_rmse,
     pairwise_corr,
+    spearman_brown,
     split_half,
+    split_half_length_ratio,
 )
 from mm_evalkit.workflows.bimanual.models import (
     AnalysisConfig,
@@ -40,7 +42,11 @@ from mm_evalkit.workflows.bimanual.rollout import (
     validate_policy_rollouts,
     validate_rollout,
 )
-from mm_evalkit.workflows.bimanual.segmentation import select_declared_critical_joint
+from mm_evalkit.workflows.bimanual.segmentation import (
+    estimate_period_samples,
+    segment_cycles,
+    select_declared_critical_joint,
+)
 from mm_evalkit.workflows.bimanual.trials import load_trial
 
 
@@ -115,6 +121,61 @@ def test_split_half_drops_an_unmatched_final_repetition():
 
     np.testing.assert_allclose(first, [[1.0]])
     np.testing.assert_allclose(second, [[11.0]])
+
+
+def test_split_half_ceiling_is_stepped_up_to_the_full_repetition_count():
+    """With an odd count each half holds n // 2 repetitions; the step-up must reach n.
+
+    The ceilings estimate how closely a second, independent n-repetition average of
+    the same subject would match the scored one, which is simulated directly here.
+    """
+    rng = np.random.default_rng(0)
+    n_cycles = 3
+    signal = np.sin(np.linspace(0.0, 2.0 * np.pi, 100))[None, :]
+    ratio = split_half_length_ratio(n_cycles)
+    ceiling_rmse, ceiling_corr, independent_rmse, independent_corr = [], [], [], []
+    for _ in range(2000):
+        cycles = signal + rng.normal(0.0, 1.0, (n_cycles, 1, 100))
+        replicate = signal + rng.normal(0.0, 1.0, (n_cycles, 1, 100))
+        halves = split_half(cycles)
+        ceiling_rmse.append(_row_rmse(*halves)[0] / np.sqrt(ratio))
+        ceiling_corr.append(spearman_brown(_row_correlations(*halves), ratio)[0])
+        independent_rmse.append(_row_rmse(cycles.mean(axis=0), replicate.mean(axis=0))[0])
+        independent_corr.append(_row_correlations(cycles.mean(axis=0), replicate.mean(axis=0))[0])
+
+    assert ratio == pytest.approx(3.0)
+    with pytest.raises(ValueError, match="at least 2 repetitions"):
+        split_half_length_ratio(1)
+    assert np.mean(ceiling_rmse) == pytest.approx(np.mean(independent_rmse), rel=0.05)
+    assert np.mean(ceiling_corr) == pytest.approx(np.mean(independent_corr), rel=0.05)
+
+
+def test_period_estimate_is_an_autocorrelation_peak_not_the_window_edge():
+    """For slow repetitions the autocorrelation is still falling at 0.6 s."""
+    fs = 100.0
+    time = np.arange(5000) / fs
+    assert estimate_period_samples(np.sin(2.0 * np.pi * time / 8.0), fs) == pytest.approx(800, abs=20)
+
+    # 10 s repetitions whose peak has a dip: without the true period as the minimum
+    # peak distance, both humps become boundaries and the trial is rejected.
+    phase = (time % 10.0) / 10.0
+    elevation = 20.0 + 100.0 * (0.5 - 0.5 * np.cos(2.0 * np.pi * phase) - 0.35 * np.exp(-(((phase - 0.5) / 0.06) ** 2)))
+    selected = select_declared_critical_joint(elevation[:, None], ["shoulder_elv_r"], "ArmSwing")
+
+    assert selected is not None
+    assert len(selected[3]) == 4
+
+
+def test_repetitions_slower_than_the_period_window_are_still_segmented():
+    """A 25 s period leaves no autocorrelation peak below 20 s; prominence still separates it."""
+    time = np.arange(12000) / 100.0
+    assert len(segment_cycles(np.cos(2.0 * np.pi * time / 25.0))) == 3
+
+
+def test_public_api_names_resolve():
+    import mm_evalkit.workflows.bimanual as bimanual
+
+    assert [name for name in bimanual.__all__ if not hasattr(bimanual, name)] == []
 
 
 def _rollout_file(tmp_path: Path, **overrides) -> Path:

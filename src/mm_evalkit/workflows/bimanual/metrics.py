@@ -10,7 +10,6 @@ import numpy as np
 from mm_evalkit.stats.rsa import compute_rsm, rsa
 from mm_evalkit.workflows.bimanual.segmentation import average_cycles, resample_cycles
 
-from .constants import SPLIT_HALF_RMSE_FACTOR
 from .models import MuscleGroup, TrialData, TrialMetrics
 from .muscles import combine_groups
 
@@ -129,16 +128,30 @@ def split_half(cycles: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     )
 
 
-def spearman_brown(r):
+def split_half_length_ratio(n_cycles: int) -> float:
+    """Repetitions in the full average over repetitions in one :func:`split_half` half.
+
+    Each half holds ``n // 2`` repetitions (an odd final one is dropped) while the
+    policy is scored against the average of all ``n``, so the step-up factor is
+    ``n / (n // 2)``: exactly 2 for an even count, more for an odd one.
+    """
+    if n_cycles < 2:
+        raise ValueError(f"A split-half needs at least 2 repetitions, got {n_cycles}.")
+    return n_cycles / (n_cycles // 2)
+
+
+def spearman_brown(r, length_ratio=2.0):
     """Reliability of a full-length average, from the correlation of its two halves.
 
-    Each half averages only half the repetitions, so it carries ~sqrt(2) more noise
-    than the full average the policy is scored against; ``2r / (1 + r)`` is the
-    standard step up to full length. Applied only to positive correlations, where
-    the formula is meaningful.
+    A half averages ``1 / length_ratio`` of the repetitions, so it carries more noise
+    than the full average the policy is scored against; ``k r / (1 + (k - 1) r)``
+    with ``k = length_ratio`` is the standard step up to full length (``2r / (1 + r)``
+    for an even count). Applied only to positive correlations, where the formula is
+    meaningful.
     """
     r = np.asarray(r, dtype=float)
-    return np.where(r > 0, 2.0 * r / (1.0 + r), r)
+    k = float(length_ratio)
+    return np.where(r > 0, k * r / (1.0 + (k - 1.0) * r), r)
 
 
 def trial_metrics(
@@ -213,12 +226,14 @@ def trial_metrics(
     ref_cycles = resample_cycles(ref_qpos[:, joint_selection], boundaries)
     halves = split_half(ref_cycles)
     if halves is not None:
-        rmse = _row_rmse(*halves) * SPLIT_HALF_RMSE_FACTOR
+        # Noise in an average falls with sqrt(repetitions): half-to-half RMSE is
+        # rescaled to the RMSE between two independent full-length averages.
+        rmse = _row_rmse(*halves) / np.sqrt(split_half_length_ratio(len(ref_cycles)))
         metrics["joint_rmse_within_by"] = rmse[None, :]
         metrics["joint_rmse_within"] = np.array([_finite_mean(rmse)])
     halves = split_half(emg_cycles)
     if halves is not None:
-        within_corr = spearman_brown(_row_correlations(*halves))
+        within_corr = spearman_brown(_row_correlations(*halves), split_half_length_ratio(len(emg_cycles)))
         if not np.isnan(within_corr).all():
             metrics["muscle_corr_within_by"] = within_corr[None, :]
             metrics["muscle_corr_within"] = np.array([_finite_mean(within_corr)])

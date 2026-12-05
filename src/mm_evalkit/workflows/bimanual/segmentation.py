@@ -63,9 +63,17 @@ def estimate_period_samples(
 ) -> int | None:
     """Dominant period of ``x`` (in samples) via autocorrelation, or None.
 
-    The first autocorrelation peak within [min_period_s, max_period_s] gives the
-    repetition period without assuming a fixed movement speed. Returns None for a
-    flat signal or when the search window is empty (too short a recording).
+    The highest autocorrelation peak (local maximum) within [min_period_s,
+    max_period_s] gives the repetition period without assuming a fixed movement
+    speed. The window edge itself is not a candidate: for slow repetitions the
+    autocorrelation is still falling at ``min_period_s`` and can exceed the
+    full-period peak there. Returns None for a flat signal or when the search
+    window is empty (too short a recording).
+
+    A window without a peak means the period exceeds ``max_period_s``. The
+    largest value in the window is then returned instead. It is not the
+    period, but it keeps :func:`segment_cycles` separating repetitions by peak
+    prominence alone.
     """
     x = np.asarray(x, dtype=float)
     x = x - x.mean()
@@ -76,6 +84,10 @@ def estimate_period_samples(
     hi = min(int(max_period_s * fs), len(autocorr) - 1)
     if hi <= lo:
         return None
+    peaks, _ = find_peaks(autocorr[: hi + 1])
+    peaks = peaks[peaks >= lo]
+    if peaks.size:
+        return int(peaks[np.argmax(autocorr[peaks])])
     return lo + int(np.argmax(autocorr[lo:hi]))
 
 
