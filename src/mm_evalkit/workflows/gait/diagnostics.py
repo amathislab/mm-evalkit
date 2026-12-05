@@ -52,7 +52,6 @@ def build_and_save_gait_count_table(analysis):
     subject_traj_len = {}  # subject -> reference trajectory length (timesteps in trial 5)
     for policy_idx, run in enumerate(analysis.policies):
         policy = run.policy
-        label = " ".join(policy.label.split())
         short_label = f"P{policy_idx + 1}"
         color = policy.color
         # Same fill alpha the bar plots / metrics table use, so two policies sharing a
@@ -73,7 +72,7 @@ def build_and_save_gait_count_table(analysis):
 
         max_rollouts = max((len(v) for v in per_subject_rollouts.values()), default=0)
         for r in range(max_rollouts):
-            col = (label, f"rollout_{r}")
+            col = (policy.id, f"rollout_{r}")
             columns.append(col)
             counts, details, reasons = [], [], []
             for s in subjects:
@@ -94,7 +93,7 @@ def build_and_save_gait_count_table(analysis):
             col_colors.append(color)
             col_alphas.append(alpha)
             col_is_total.append(False)
-        total_col = (label, "total")
+        total_col = (policy.id, "total")
         columns.append(total_col)
         totals = [int(sum(n for n, _, _ in per_subject_rollouts[s])) for s in subjects]
         data[total_col] = totals
