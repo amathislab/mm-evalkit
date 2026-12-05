@@ -40,7 +40,7 @@ from mm_evalkit.workflows.bimanual.rollout import (
     validate_policy_rollouts,
     validate_rollout,
 )
-from mm_evalkit.workflows.bimanual.segmentation import select_declared_critical_joint
+from mm_evalkit.workflows.bimanual.segmentation import estimate_period_samples, select_declared_critical_joint
 from mm_evalkit.workflows.bimanual.trials import load_trial
 
 
@@ -115,6 +115,22 @@ def test_split_half_drops_an_unmatched_final_repetition():
 
     np.testing.assert_allclose(first, [[1.0]])
     np.testing.assert_allclose(second, [[11.0]])
+
+
+def test_period_estimate_is_an_autocorrelation_peak_not_the_window_edge():
+    """For slow repetitions the autocorrelation is still falling at 0.6 s."""
+    fs = 100.0
+    time = np.arange(5000) / fs
+    assert estimate_period_samples(np.sin(2.0 * np.pi * time / 8.0), fs) == pytest.approx(800, abs=20)
+
+    # 10 s repetitions whose peak has a dip: without the true period as the minimum
+    # peak distance, both humps become boundaries and the trial is rejected.
+    phase = (time % 10.0) / 10.0
+    elevation = 20.0 + 100.0 * (0.5 - 0.5 * np.cos(2.0 * np.pi * phase) - 0.35 * np.exp(-(((phase - 0.5) / 0.06) ** 2)))
+    selected = select_declared_critical_joint(elevation[:, None], ["shoulder_elv_r"], "ArmSwing")
+
+    assert selected is not None
+    assert len(selected[3]) == 4
 
 
 def _rollout_file(tmp_path: Path, **overrides) -> Path:

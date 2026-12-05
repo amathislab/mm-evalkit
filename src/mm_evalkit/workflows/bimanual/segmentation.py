@@ -63,9 +63,12 @@ def estimate_period_samples(
 ) -> int | None:
     """Dominant period of ``x`` (in samples) via autocorrelation, or None.
 
-    The first autocorrelation peak within [min_period_s, max_period_s] gives the
-    repetition period without assuming a fixed movement speed. Returns None for a
-    flat signal or when the search window is empty (too short a recording).
+    The highest autocorrelation peak (local maximum) within [min_period_s,
+    max_period_s] gives the repetition period without assuming a fixed movement
+    speed. The window edge itself is not a candidate: for slow repetitions the
+    autocorrelation is still falling at ``min_period_s`` and can exceed the
+    full-period peak there. Returns None for a flat signal, when the search
+    window is empty (too short a recording), or when it contains no peak.
     """
     x = np.asarray(x, dtype=float)
     x = x - x.mean()
@@ -76,7 +79,11 @@ def estimate_period_samples(
     hi = min(int(max_period_s * fs), len(autocorr) - 1)
     if hi <= lo:
         return None
-    return lo + int(np.argmax(autocorr[lo:hi]))
+    peaks, _ = find_peaks(autocorr[: hi + 1])
+    peaks = peaks[peaks >= lo]
+    if peaks.size == 0:
+        return None
+    return int(peaks[np.argmax(autocorr[peaks])])
 
 
 def _smooth(x: np.ndarray, fs: float) -> np.ndarray:
