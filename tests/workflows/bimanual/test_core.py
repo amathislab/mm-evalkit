@@ -144,6 +144,8 @@ def test_split_half_ceiling_is_stepped_up_to_the_full_repetition_count():
         independent_corr.append(_row_correlations(cycles.mean(axis=0), replicate.mean(axis=0))[0])
 
     assert ratio == pytest.approx(3.0)
+    with pytest.raises(ValueError, match="at least 2 repetitions"):
+        split_half_length_ratio(1)
     assert np.mean(ceiling_rmse) == pytest.approx(np.mean(independent_rmse), rel=0.05)
     assert np.mean(ceiling_corr) == pytest.approx(np.mean(independent_corr), rel=0.05)
 

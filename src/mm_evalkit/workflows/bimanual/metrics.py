@@ -135,6 +135,8 @@ def split_half_length_ratio(n_cycles: int) -> float:
     policy is scored against the average of all ``n``, so the step-up factor is
     ``n / (n // 2)``: exactly 2 for an even count, more for an odd one.
     """
+    if n_cycles < 2:
+        raise ValueError(f"A split-half needs at least 2 repetitions, got {n_cycles}.")
     return n_cycles / (n_cycles // 2)
 
 
