@@ -14,11 +14,13 @@ MUSCLES = ["m1", "m2", "m3"]
 
 
 def _muscle_profile(offset=0.0):
+    # The three pairwise correlations must be distinct. With sin/cos channels two
+    # of them are both zero, and their Spearman rank order is decided by rounding.
     time = np.linspace(0, 2 * np.pi, 100)
     return np.stack(
         [
             np.sin(time) + offset,
-            np.cos(time) + offset,
+            np.sin(time + 0.6) + offset,
             np.sin(2 * time) + 0.3 * np.cos(time) + offset,
         ]
     )
