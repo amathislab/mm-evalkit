@@ -5,7 +5,6 @@ and input-contract behavior without depending on the Gait120/Wang datasets or on
 large rollout archives.
 """
 
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +26,7 @@ from mm_evalkit.workflows.gait.references import (
 )
 from mm_evalkit.workflows.gait.rollout_validation import validate_rollout_archive
 
-from .conftest import make_analysis, make_channels, make_cohort, make_run
+from .conftest import make_analysis, make_channels, make_cohort
 
 CHANNELS = make_channels(["hip", "knee"], ["m1", "m2", "m3"])
 
@@ -553,10 +552,9 @@ def test_mfb_ground_truth_requires_subject_based_gait120(tmp_path: Path):
 
 def test_mfb_reference_requires_every_selected_subject():
     """A mixed OpenSim/MFB ground truth is rejected."""
-    run = make_run("Test policy")
-    run.profiles = replace(run.profiles, per_subject_joint_ref={11: np.ones((2, 100))})
     cohort = make_cohort([11, 22], joints=["hip", "knee"])
-    analysis = make_analysis(policies=[run], cohort=cohort, channels=CHANNELS)
+    analysis = make_analysis(cohort=cohort, channels=CHANNELS)
+    analysis.retargeted_joint_by_step = {11: {0: np.ones((2, 100))}}
     analysis.gait_position = 0
 
     with pytest.raises(ValueError, match="subject 22 is missing"):

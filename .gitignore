@@ -12,3 +12,5 @@ explorations/
 configs/*
 assets/*
 notebooks/
+checkpoints/
+MUJOCO_LOG.TXT

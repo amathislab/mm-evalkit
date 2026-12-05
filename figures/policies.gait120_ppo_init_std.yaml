@@ -1,0 +1,104 @@
+# Rollouts of the Gait120 comparison figure (figures/plot_gait120_comparison.py):
+# MyoFullBody PPO with initial action std 0.1, 0.2, 0.3, 1.0 and 3.0, three
+# training seeds each, stochastic rollouts on GAIT120_TESTING.
+#
+# Ids ending in -seed<N> (or -seed<N>-r<M>, rollout M of training seed N) are
+# pooled into one trace per group; seeds of a group must share colour, line style
+# and label up to the trailing "(seed N...)" tag. A policy without a seed suffix
+# is drawn on its own. Colours step along plasma, dark to light, one even step per
+# std value. Colour, label and line style are re-read on every run, so editing
+# them needs no --refresh.
+#
+# Every rollout must use the same ordered GAIT120_TESTING motions (the analysis
+# checks it). Paths are relative to the repository root.
+
+policies:
+  - id: std0p1-seed101-r2
+    label: "MyoFullBody (PPO, init std 0.1) (seed 101, rollout 2)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p1/seed101/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#0d0887"
+    linestyle: "-"
+
+  - id: std0p1-seed202-r2
+    label: "MyoFullBody (PPO, init std 0.1) (seed 202, rollout 2)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p1/seed202/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#0d0887"
+    linestyle: "-"
+
+  - id: std0p1-seed303-r2
+    label: "MyoFullBody (PPO, init std 0.1) (seed 303, rollout 2)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p1/seed303/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#0d0887"
+    linestyle: "-"
+
+  - id: std0p2-seed101-r2
+    label: "MyoFullBody (PPO, init std 0.2) (seed 101, rollout 2)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p2/seed101/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#6f00a8"
+    linestyle: "-"
+
+  - id: std0p2-seed202-r2
+    label: "MyoFullBody (PPO, init std 0.2) (seed 202, rollout 2)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p2/seed202/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#6f00a8"
+    linestyle: "-"
+
+  - id: std0p2-seed303-r2
+    label: "MyoFullBody (PPO, init std 0.2) (seed 303, rollout 2)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p2/seed303/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#6f00a8"
+    linestyle: "-"
+
+  - id: std0p3-seed101
+    label: "MyoFullBody (PPO, init std 0.3) (seed 101)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p3/seed101/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#b7318a"
+    linestyle: "-"
+
+  - id: std0p3-seed202
+    label: "MyoFullBody (PPO, init std 0.3) (seed 202)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p3/seed202/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#b7318a"
+    linestyle: "-"
+
+  - id: std0p3-seed303
+    label: "MyoFullBody (PPO, init std 0.3) (seed 303)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std0p3/seed303/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#b7318a"
+    linestyle: "-"
+
+  - id: std1p0-seed101
+    label: "MyoFullBody (PPO, init std 1.0) (seed 101)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std1p0/seed101/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#e87059"
+    linestyle: "-"
+
+  - id: std1p0-seed202
+    label: "MyoFullBody (PPO, init std 1.0) (seed 202)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std1p0/seed202/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#e87059"
+    linestyle: "-"
+
+  - id: std1p0-seed303
+    label: "MyoFullBody (PPO, init std 1.0) (seed 303)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std1p0/seed303/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#e87059"
+    linestyle: "-"
+
+  - id: std3p0-seed101
+    label: "MyoFullBody (PPO, init std 3.0) (seed 101)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std3p0/seed101/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#feba2c"
+    linestyle: "-"
+
+  - id: std3p0-seed202
+    label: "MyoFullBody (PPO, init std 3.0) (seed 202)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std3p0/seed202/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#feba2c"
+    linestyle: "-"
+
+  - id: std3p0-seed303
+    label: "MyoFullBody (PPO, init std 3.0) (seed 303)"
+    trajectory_data_path: trajectory_data/mm-kinesis-ppo-init-std-grid/std3p0/seed303/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#feba2c"
+    linestyle: "-"

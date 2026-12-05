@@ -15,6 +15,7 @@ from . import kinetics_data
 from .cohorts import shared_policy_subjects
 from .metrics import compute_rsm
 from .models import NoSubjectsForGaitError
+from .numerics import finite_mean
 from .state import GaitAnalysis, GaitChannels, HumanCohort, PolicyCycles, PolicyProfiles
 
 
@@ -125,9 +126,9 @@ def build_policy_profiles(joint, joint_ref, muscle, subj_ids) -> PolicyProfiles:
     for s in np.unique(subj_ids):
         m = subj_ids == s
         s = int(s)
-        per_muscle[s] = np.mean(muscle[m], axis=0)
-        per_joint[s] = np.mean(joint[m], axis=0)
-        per_joint_ref[s] = np.mean(joint_ref[m], axis=0)
+        per_muscle[s] = finite_mean(muscle[m], axis=0)
+        per_joint[s] = finite_mean(joint[m], axis=0)
+        per_joint_ref[s] = finite_mean(joint_ref[m], axis=0)
         per_rsm[s] = compute_rsm(per_muscle[s])
 
     avg_muscle = np.mean(list(per_muscle.values()), axis=0)
@@ -198,7 +199,7 @@ def select_gait_subset(analysis: GaitAnalysis, gait_position) -> None:
     truth for the matching step (step01 -> gait1, step02 -> gait2, mean of both ->
     pooled), together with the per-subject RSMs and plotting subset. In
     'mfb-retargeted' mode the kinematic ground truth is then rebuilt from the
-    correspondingly filtered reference trajectories.
+    gait cycles of the source motion for the selected subjects and gait position.
     """
     # Subjects whose human data has this step (joint & EMG are loaded together, so a
     # step present for muscle is present for joints too). This is the analysis set.
@@ -291,50 +292,15 @@ def _earlier_trial_profiles(cycles, active_subjects, gait_position):
 
 
 def use_reference_as_joint_ground_truth(analysis: GaitAnalysis) -> None:
-    """Replace the OpenSim-IK joint angles with the MFB-retargeted target.
-
-    Every policy must provide the same retained reference profile for each
-    selected subject. Averaging policy-specific segmentations would make the
-    ground truth depend on which policies happened to be compared.
-    """
-    print(" ### --------------------Using MFB-retargeted target as kinematic ground truth-------------------- ### ")
-
+    """Select shared MFB-retargeted cycles for the current subjects and gait."""
     human = analysis.human
-    references = np.array(human.joint_data, copy=True)
-    expected_shape = human.joint_data.shape[1:]
-    for index, subj in enumerate(human.subjects):
-        profiles = []
-        missing = []
-        for run in analysis.policies:
-            by_subject = run.profiles.per_subject_joint_ref
-            if by_subject is None or subj not in by_subject:
-                missing.append(run.policy.id)
-            else:
-                profiles.append((run.policy.id, np.asarray(by_subject[subj], dtype=float)))
-        if missing:
-            raise ValueError(f"MFB-retargeted reference for subject {subj} is missing from policy/policies {missing}.")
-        if not profiles:
-            raise ValueError("MFB-retargeted kinematics require at least one policy reference.")
-        incompatible = [
-            (policy_id, profile.shape) for policy_id, profile in profiles if profile.shape != expected_shape
-        ]
-        if incompatible:
+    profiles = []
+    for subject in human.subjects:
+        profile = human_step_profile(analysis.retargeted_joint_by_step, subject, analysis.gait_position)
+        if profile is None:
             raise ValueError(
-                f"MFB-retargeted reference for subject {subj} has incompatible "
-                f"profile shape(s) {incompatible}; expected {expected_shape}."
+                f"MFB-retargeted reference for subject {subject} is missing for "
+                f"{gait_selection_label(analysis.gait_position)}."
             )
-        if not all(np.isfinite(profile).all() for _, profile in profiles):
-            raise ValueError(f"MFB-retargeted reference for subject {subj} contains non-finite values.")
-        baseline_id, baseline = profiles[0]
-        disagreements = [
-            policy_id for policy_id, profile in profiles[1:] if not np.allclose(profile, baseline, rtol=0.0, atol=1e-10)
-        ]
-        if disagreements:
-            raise ValueError(
-                f"MFB-retargeted reference for subject {subj} differs between "
-                f"policy {baseline_id!r} and policy/policies {disagreements}."
-            )
-        references[index] = baseline
-
-    human.joint_data = references
-    print(f"  Reference joint ground-truth shape: {human.joint_data.shape} (subjects, joints, time_steps)")
+        profiles.append(profile)
+    human.joint_data = np.stack(profiles)

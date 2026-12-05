@@ -1,50 +1,35 @@
-"""Gait120 comparison figure: right-limb kinematics, kinetics and muscle activity.
+"""Gait120 physiological comparison figure for any set of MyoFullBody policies.
 
-One figure, eleven waveform panels and seven metric panels:
+One wide figure, right leg only (Gait120 records EMG on the right side):
 
-* row 1 -- hip, knee and ankle joint angles;
-* row 2 -- the matching joint moments and the vertical ground reaction force;
-* row 3 -- muscle excitation (or activation) against normalized surface EMG;
-* right block -- subject-matched Pearson r and RMSE for each layer.
-  ``--metric_scope population`` scores each policy's population profile
-  against every subject instead (writes ``*_population.*``).
+* a -- every right-leg joint angle (hip flexion/adduction/rotation, knee, ankle,
+  subtalar, MTP) against the MyoFullBody-retargeted Gait120 reference;
+* b -- the matching joint moments and the vertical GRF against Gait120 inverse
+  dynamics and force plates;
+* c -- policy muscle excitation, ``clip(muscle_commands, 0, 1)``, against
+  MVC-normalized EMG for all eleven Gait120 muscles (thigh and shank columns);
+* d -- rollout completion and subject-matched agreement (Pearson r, RMSE,
+  muscle RSA and peak-height RMSE) with the Gait120 between-subject reference.
 
-Every panel is the right limb, because Gait120 records surface EMG on the right
-side only. Human data is drawn as one grey trace per retained subject rather
-than a mean with a spread band, and policy profiles are drawn without a band, so
-the figure shows the real between-subject spread instead of a symmetric summary
-of it.
+Every waveform column sits under phase-aligned lateral poses rendered by
+``render_gait120_sequence.py`` (``--sequence_dir``).
 
-Colours and line styles come from the policy YAML, so a run is restyled by
-editing that file rather than this script. See ``policies.example.yaml``.
+Every signal shares one clock: the simulated right stride matched to the
+Gait120 Trial05 force-plate stride, resampled to 0--100 % with its human
+counterpart. Phases a policy did not cover are left blank.
 
-Phase reference differs between layers: joint-angle and EMG cycles run right
-heel strike to right heel strike, while moments and vertical GRF use the
-Gait120 references' fixed 1.00 s window from *left* heel strike, which sits
-about half a cycle out of phase; column B's axis is labelled in seconds. Every
-policy rollout covers that window completely. ``--kinetics_window
-right_stride`` uses the force-plate right stride instead, sharing the phase of
-the other columns, but rollouts end a few frames before their reference trial,
-so the last ~7 % of each policy kinetics cycle is then undefined.
+Policies whose ids differ only by a ``-seed<N>`` (or ``-seed<N>-r<M>``) suffix
+are pooled into one trace: profiles are averaged over seeds with a +/-1 SD
+band, and each bar in d is the mean +/- SD over seeds of the subject-averaged
+score, with one dot per subject (its mean over seeds, whisker: SD over seeds).
+A policy without a seed suffix is its own group of one.
 
-Usage::
+``--action_std_csv`` (optional, from ``extract_action_std.py``) adds each
+policy's final learned action std beside every muscle panel.
 
-    python figures/plot_gait120_comparison.py \\
-        --dataset_dir /path/to/Gait120 \\
-        --kinetics_reference_dir /path/to/gait120-kinetics \\
-        --policy_config_file figures/policies.example.yaml \\
-        --output_dir results/figure
-
-The analysis stage takes several minutes, so its result is cached next to the
-output. Re-run with ``--refresh`` after changing the policies or the data.
-Use ``--sequence_dir`` for the wide layout: three physiological columns under
-phase-aligned lateral gait poses from ``render_gait120_sequence.py``, and a
-fourth column of agreement metrics.
-
-Muscle traces are policy excitation by default: ``clip(muscle_commands, 0, 1)``,
-the control MuJoCo integrates into activation. ``--muscle_signal activation``
-restores the exported ``muscle_activations``. Pearson r against EMG uses the
-same signal as the traces.
+The analysis takes several minutes, so it is cached next to the output; colours,
+labels and line styles are re-read from the policy YAML on every run. Re-run
+with ``--refresh`` after changing the rollouts or the data.
 """
 
 from __future__ import annotations
@@ -53,12 +38,14 @@ import argparse
 import csv
 import importlib.util
 import json
-import os
 import pickle
+import re
 import sys
-import textwrap
+import tempfile
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import matplotlib as mpl
 import numpy as np
@@ -67,18 +54,14 @@ mpl.use("Agg")
 
 
 def _ensure_mm_evalkit_importable() -> None:
-    """Import mm-evalkit whether it is installed or only checked out.
-
-    Running this script straight from a clone is the common case, so a source
-    tree beside it is added to the path rather than demanding an install first.
-    """
+    """Import mm-evalkit whether it is installed or only checked out."""
     if importlib.util.find_spec("mm_evalkit") is not None:
         return
     source = Path(__file__).resolve().parent.parent / "src"
     if not (source / "mm_evalkit").is_dir():
         raise SystemExit(
             "mm-evalkit is not importable.\n"
-            "Install it with `python -m pip install mm-evalkit`, or run this script\n"
+            "Install it with `python -m pip install -e .`, or run this script\n"
             "from a checkout of the repository so that ../src/mm_evalkit is found."
         )
     sys.path.insert(0, str(source))
@@ -89,17 +72,19 @@ _ensure_mm_evalkit_importable()
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib import patheffects  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.patches import FancyBboxPatch, Patch  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 from mm_evalkit.policies import load_policy_specs  # noqa: E402
 from mm_evalkit.workflows.gait import human_data, kinetics_metrics, metrics, references  # noqa: E402
 from mm_evalkit.workflows.gait.analysis import FullBodyAnalysis  # noqa: E402
-from mm_evalkit.workflows.gait.numerics import finite_mean, paired_pearson, paired_rmse  # noqa: E402
+from mm_evalkit.workflows.gait.numerics import finite_mean  # noqa: E402
 
 STEM = "gait120_comparison"
 
 HUMAN_TRACE = "#a9a8a3"  # one line per retained subject, behind the policies
 HUMAN_BAR = "#8a8984"
+# D bars of a dashed-line policy: a lighter fill inside a dashed outline, like its trace.
+DASHED_BAR = "dashed-outline"
 GRID = "#d9d8d3"
 INK = "#1c1c1a"
 INK_MUTED = "#6b6a65"
@@ -128,24 +113,12 @@ def _is_dashed(spec: str) -> bool:
     return spec not in SOLID_STYLES
 
 
-# (channel, angle panel title, moment panel title, short bar label)
-JOINTS = [
-    ("hip_flexion_r", "Hip flexion", "Hip flexion moment", "Hip"),
-    ("knee_angle_r", "Knee angle", "Knee moment", "Knee"),
-    ("ankle_angle_r", "Ankle angle", "Ankle moment", "Ankle"),
-]
 GRF_CHANNEL = "right"
-# (MyoFullBody muscle, panel title, short bar label)
-MUSCLES = [
-    ("vaslat_r", "Vastus lateralis", "VL"),
-    ("bflh_r", "Biceps femoris", "BF"),
-    ("tibant_r", "Tibialis anterior", "TA"),
-    ("gasmed_r", "Gastrocnemius medialis", "GM"),
-]
 
-# The extended figure: every right-leg joint angle and every Gait120 EMG muscle,
-# grouped quadriceps, hamstrings, anterior shank, posterior shank, peroneals.
-EXTENDED_JOINTS = [
+# Every right-leg joint angle and every Gait120 EMG muscle, grouped quadriceps,
+# hamstrings, anterior shank, posterior shank, peroneals.
+# (channel, panel title, short bar label)
+JOINTS = [
     ("hip_flexion_r", "Hip flexion", "Hip\nflex."),
     ("hip_adduction_r", "Hip adduction", "Hip\nadd."),
     ("hip_rotation_r", "Hip rotation", "Hip\nrot."),
@@ -155,7 +128,7 @@ EXTENDED_JOINTS = [
     ("mtp_angle_r", "MTP angle", "MTP"),
 ]
 # (channel, panel title, short bar label); the figure draws those the cache holds.
-EXTENDED_MOMENTS = [
+MOMENTS = [
     ("hip_flexion_r", "Hip flexion moment", "Hip\nflex."),
     ("hip_adduction_r", "Hip adduction moment", "Hip\nadd."),
     ("hip_rotation_r", "Hip rotation moment", "Hip\nrot."),
@@ -164,7 +137,7 @@ EXTENDED_MOMENTS = [
     ("subtalar_angle_r", "Subtalar moment", "Sub-\ntalar"),
     ("mtp_angle_r", "MTP moment", "MTP"),
 ]
-EXTENDED_MUSCLES = [
+MUSCLES = [
     ("vaslat_r", "Vastus lateralis", "VL"),
     ("vasmed_r", "Vastus medialis", "VM"),
     ("recfem_r", "Rectus femoris", "RF"),
@@ -201,33 +174,15 @@ RC_PARAMS = {
 # --------------------------------------------------------------------------- #
 # Analysis
 # --------------------------------------------------------------------------- #
-def _use_retargeted_joint_reference(state) -> None:
-    """Replace the OpenSim-IK angles with the MyoFullBody-retargeted reference.
-
-    Each policy's reference profile is cut at that policy's own heel strikes, so
-    profiles of one subject differ slightly between policies. The library's
-    ``mfb-retargeted`` mode refuses that; the figure averages them instead and
-    reports the largest disagreement so it can be judged.
-    """
-    human = state.human
-    references = np.array(human.joint_data, copy=True)
-    worst = np.zeros(len(state.channels.joint_names))
-    for index, subject in enumerate(human.subjects):
-        profiles = []
-        for run in state.policies:
-            by_subject = run.profiles.per_subject_joint_ref
-            if by_subject is None or subject not in by_subject:
-                raise SystemExit(f"policy {run.policy.id} has no retargeted reference for subject {subject}")
-            profiles.append(np.asarray(by_subject[subject], dtype=float))
-        profiles = np.stack(profiles)
-        if profiles.shape[1:] != references.shape[1:] or not np.isfinite(profiles).all():
-            raise SystemExit(f"retargeted reference for subject {subject} is malformed")
-        references[index] = profiles.mean(axis=0)
-        worst = np.maximum(worst, np.abs(profiles - references[index]).max(axis=(0, 2)))
-    human.joint_data = references
-    print("retargeted reference: max deviation of a policy's profile from the cross-policy mean [deg]")
-    for name, value in zip(state.channels.joint_names, worst, strict=True):
-        print(f"  {name:<20} {value:.3f}")
+# The one analysis recipe of this figure; the cache records it and is refused otherwise.
+ANALYSIS = {
+    "muscle_signal": "excitation",
+    "kinetics_window": "right_stride",
+    "extended_channels": True,
+    "kinematics_source": "mfb-retargeted",
+    "shared_simulated_stride": True,
+    "retargeted_reference_cycles": "gait120-force-plate",
+}
 
 
 def extract(
@@ -237,16 +192,13 @@ def extract(
     policy_config_file: str | Path,
     motion_group: str,
     work_dir: Path,
-    muscle_signal: str,
-    kinetics_window: str,
-    extended_channels: bool = False,
-    kinematics_source: str = "opensim-ik",
 ) -> dict:
     """Run the Gait120 workflow once and collect what the figure needs.
 
-    Every gait cycle of every episode is pooled, which is the view to quote when
-    the gait-position split is not the point.
+    Every gait cycle of every episode is pooled.
     """
+    if (work_dir / "Gait120").exists():
+        work_dir = Path(tempfile.mkdtemp(prefix=f"{work_dir.name}-", dir=work_dir.parent))
     analysis = FullBodyAnalysis(
         dataset_name="Gait120",
         dataset_dir=dataset_dir,
@@ -254,17 +206,17 @@ def extract(
         motion_group=motion_group,
         plots_dir=work_dir,
         kinetics_reference_dir=kinetics_reference_dir,
-        muscle_signal=muscle_signal,
-        kinetics_window=kinetics_window,
-        extended_channels=extended_channels,
+        muscle_signal=ANALYSIS["muscle_signal"],
+        kinetics_window=ANALYSIS["kinetics_window"],
+        extended_channels=ANALYSIS["extended_channels"],
+        kinematics_source=ANALYSIS["kinematics_source"],
+        shared_simulated_stride=ANALYSIS["shared_simulated_stride"],
     )
     state = analysis.state
     if state.kinetics is None:
         raise SystemExit("this figure needs the kinetics layer; pass --kinetics_reference_dir")
 
     human_data.select_gait_subset(state, None)
-    if kinematics_source == "mfb-retargeted":
-        _use_retargeted_joint_reference(state)
     metrics.compute_human_to_human_metrics(state)
     references.compute_human_reference_benchmarks(state)
     metrics.compute_human_to_model_metrics_population(state)
@@ -272,11 +224,12 @@ def extract(
     kinetics_metrics.compute_kinetics_metrics(state)
 
     cohort = state.kinetics
+    human_muscle = np.asarray(state.human.muscle_data, dtype=float)
+    human_peaks = np.nanmax(human_muscle, axis=2)  # (subjects, muscles)
+    pairs = np.triu_indices(len(human_peaks), k=1)  # the pair order of the human-to-human lists
+    muscle_names = list(state.channels.muscle_names)
     payload = {
-        "muscle_signal": muscle_signal,
-        "kinetics_window": kinetics_window,
-        "extended_channels": extended_channels,
-        "kinematics_source": kinematics_source,
+        **ANALYSIS,
         "joint_names": list(state.channels.joint_names),
         "muscle_names": list(state.channels.muscle_names),
         "muscle_map": dict(state.muscle_map),
@@ -293,6 +246,14 @@ def extract(
             "joint_rmse": dict(state.human_metrics.pairwise_joint_rmse),
             "joint_corr": dict(state.human_metrics.pairwise_joint_corr),
             "muscle_corr": dict(state.human_metrics.pairwise_muscle_corr),
+            # Spearman RSA of the muscle x muscle correlation matrices, one per subject pair.
+            # The matrix is filled below the diagonal only, so read it transposed.
+            "muscle_rsa": {"all_muscles": np.asarray(state.human_metrics.rsa_matrix)[pairs[1], pairs[0]].tolist()},
+            # |peak_i - peak_j| of each muscle's mean cycle, one per subject pair.
+            "muscle_peak_error": {
+                name: np.abs(human_peaks[pairs[0], index] - human_peaks[pairs[1], index]).tolist()
+                for index, name in enumerate(muscle_names)
+            },
         },
         "kinetics_human_metrics": {
             "torque_rmse": dict(state.kinetics_human_metrics.torque_rmse),
@@ -304,6 +265,18 @@ def extract(
     }
     for run in state.policies:
         profiles = run.kinetics_profiles
+        # Same subject order as the other per-subject lists (subjects_with_rsa_data).
+        peak_error = {name: [] for name in muscle_names}
+        for subject in run.per_subject.subjects_with_rsa_data:
+            policy_muscle = np.asarray(run.profiles.per_subject_muscle[subject], dtype=float)
+            position = state.human.subjects.index(int(subject))
+            # Peaks are compared over the phases both signals cover.
+            paired = np.isfinite(policy_muscle) & np.isfinite(human_muscle[position])
+            policy_muscle = np.where(paired, policy_muscle, np.nan)
+            human_peak = np.nanmax(np.where(paired, human_muscle[position], np.nan), axis=1)
+            policy_peaks = np.nanmax(policy_muscle, axis=1)
+            for index, name in enumerate(muscle_names):
+                peak_error[name].append(float(abs(policy_peaks[index] - human_peak[index])))
         payload["policies"].append(
             {
                 "id": run.policy.id,
@@ -317,12 +290,18 @@ def extract(
                 "joint_rmse": dict(run.per_subject.joint_rmse),
                 "joint_corr": dict(run.per_subject.joint_corr),
                 "muscle_corr": dict(run.per_subject.muscle_corr),
+                "muscle_rsa": {"all_muscles": list(run.per_subject.rsa)},
+                "muscle_peak_error": peak_error,
                 "torque_rmse": dict(run.kinetics_per_subject.torque_rmse),
                 "torque_corr": dict(run.kinetics_per_subject.torque_corr),
                 "grf_rmse": dict(run.kinetics_per_subject.grf_rmse),
                 "grf_corr": dict(run.kinetics_per_subject.grf_corr),
                 "n_kinetics_cycles": int(run.kinetics_cycles.torque.shape[0]),
                 "n_kinetics_omissions": len(run.kinetics_omissions),
+                # Share of episodes that ran to the end of their reference motion.
+                "completion_rate": float(
+                    np.mean([record["reason"] != "early_termination" for record in run.episode_gait_records])
+                ),
             }
         )
     return payload
@@ -350,48 +329,75 @@ def apply_policy_style(data: dict, policy_config_file: str | Path) -> None:
         run["linestyle"] = spec.linestyle
 
 
-def population_scope(data: dict) -> None:
-    """Replace each policy's subject-matched scores with population ones, in place.
+# An optional -r<M> suffix marks repeated rollouts of one training seed; all of a
+# group's rollouts are pooled with equal weight.
+SEED_ID = re.compile(r"^(?P<base>.+)-seed\d+(?:-r\d+)?$")
+# The analysis keys some tables by label, so each seed carries its own " (seed N)" tag.
+SEED_LABEL = re.compile(r"\s*\(seed \d+(?:, rollout \d+)?\)$")
+PROFILE_KEYS = ("avg_joint", "avg_muscle", "avg_torque", "avg_grf")
+SCORE_KEYS = (
+    "joint_rmse",
+    "joint_corr",
+    "muscle_corr",
+    "muscle_rsa",
+    "muscle_peak_error",
+    "torque_rmse",
+    "torque_corr",
+    "grf_rmse",
+    "grf_corr",
+)
 
-    The population profile -- the policy's average over all retained cycles --
-    is scored against every retained subject, as the analysis pipeline does in
-    ``compute_human_to_model_metrics_population`` and the population branch of
-    ``compute_kinetics_metrics``. Each channel still holds one value per subject
-    in cohort order, so the bars and paired tests keep the same shape.
+
+def average_seeds(data: dict) -> None:
+    """Collapse policies whose ids differ only by a ``-seed<N>`` suffix, in place.
+
+    Profiles are the unweighted mean over seeds, with their across-seed SD kept
+    under ``sd_*`` for the waveform bands, and every per-subject score is
+    the mean of that subject's score across seeds, so the bars keep one value per
+    subject. Seeds of one group must share colour, line style and label up to a
+    trailing ``(seed N)`` tag, which is dropped. An id without a seed suffix is a
+    group of one.
     """
-    layers = (
-        ("joint", "joint_names", "avg_joint", "human_joint", "all_joints"),
-        ("muscle", "muscle_names", "avg_muscle", "human_muscle", "all_muscles"),
-        ("torque", "torque_names", "avg_torque", "human_torque", "all_moments"),
-        ("grf", "grf_names", "avg_grf", "human_grf", "all_grf"),
-    )
+    groups: dict[str, list[dict]] = {}
     for run in data["policies"]:
-        for layer, names_key, profile_key, human_key, aggregate in layers:
-            names, profile, human = data[names_key], run[profile_key], data[human_key]
-            scores = {"corr": paired_pearson} if layer == "muscle" else {"corr": paired_pearson, "rmse": paired_rmse}
-            for kind, score in scores.items():
-                values = {
-                    name: np.array([score(profile[index], subject[index]) for subject in human])
-                    for index, name in enumerate(names)
-                }
-                values[aggregate] = np.array(
-                    [finite_mean([values[name][position] for name in names]) for position in range(len(human))]
-                )
-                run[f"{layer}_{kind}"] = values
-    data["metric_scope"] = "population"
+        match = SEED_ID.fullmatch(run["id"])
+        groups.setdefault(match["base"] if match else run["id"], []).append(run)
+    collapsed = []
+    for base, runs in groups.items():
+        first = runs[0]
+        label = SEED_LABEL.sub("", first["label"])
+        if any(SEED_LABEL.sub("", run["label"]) != label for run in runs):
+            raise SystemExit(f"seeds of {base!r} disagree on label")
+        for field in ("color", "linestyle"):
+            if any(run[field] != first[field] for run in runs):
+                raise SystemExit(f"seeds of {base!r} disagree on {field}")
+        merged = {
+            "id": base,
+            "label": label,
+            "color": first["color"],
+            "linestyle": first["linestyle"],
+            "seeds": [run["id"] for run in runs],
+            "seed_runs": runs,
+            "completion_rate": float(np.mean([run["completion_rate"] for run in runs])),
+            "n_kinetics_cycles": sum(run["n_kinetics_cycles"] for run in runs),
+            "n_kinetics_omissions": sum(run["n_kinetics_omissions"] for run in runs),
+        }
+        for key in PROFILE_KEYS:
+            stacked = np.stack([np.asarray(run[key], dtype=float) for run in runs])
+            merged[key] = np.nanmean(stacked, axis=0)
+            merged[key.replace("avg_", "sd_", 1)] = np.nanstd(stacked, axis=0, ddof=1 if len(runs) > 1 else 0)
+        for key in (key for key in SCORE_KEYS if key in first):
+            merged[key] = {
+                channel: np.nanmean(
+                    np.stack([np.asarray(run[key][channel], dtype=float) for run in runs]), axis=0
+                ).tolist()
+                for channel in first[key]
+            }
+        collapsed.append(merged)
+    data["policies"] = collapsed
 
 
-def _stem(data: dict, variant: str = "") -> str:
-    """Output file stem; population-scope and retargeted figures never overwrite the default ones."""
-    retargeted = "_mfb_retargeted" if data.get("kinematics_source") == "mfb-retargeted" else ""
-    return f"{STEM}{variant}{retargeted}{'_population' if data.get('metric_scope') == 'population' else ''}"
-
-
-def _human_trace_label(data: dict) -> str:
-    """Name the grey traces after the kinematic ground truth column A draws."""
-    if data.get("kinematics_source") == "mfb-retargeted":
-        return "Gait120 subjects (angles: MFB-retargeted)"
-    return "Gait120 subjects"
+HUMAN_TRACE_LABEL = "Gait120 subjects (angles: MFB-retargeted)"
 
 
 # --------------------------------------------------------------------------- #
@@ -402,25 +408,15 @@ def _finite(values) -> np.ndarray:
     return array[np.isfinite(array)]
 
 
-def _circular_fill(trace) -> np.ndarray:
-    """Fill a cycle's missing samples by interpolating around it as a loop.
-
-    Rollouts end a few frames before their reference trial, so the last
-    percent of a right-stride policy kinetics cycle is undefined; gait is
-    periodic, so the gap is bridged from the cycle's end back to its start.
-    For drawing only: metrics use the measured samples.
-    """
-    trace = np.asarray(trace, dtype=float)
-    finite = np.isfinite(trace)
-    if finite.all() or finite.sum() < 2:
-        return trace
-    phase = np.arange(len(trace), dtype=float)
-    return np.interp(phase, phase[finite], trace[finite], period=len(trace))
-
-
 def _style_axis(ax) -> None:
     ax.spines[["top", "right"]].set_visible(False)
     ax.tick_params(length=3, width=0.7, pad=2, labelsize=TICK_LABEL_SIZE)
+
+
+def _seed_sd(run: dict, key: str, index: int):
+    """Across-seed SD of one channel, or None when seeds were not averaged."""
+    spread = run.get(key.replace("avg_", "sd_", 1))
+    return None if spread is None else spread[index]
 
 
 def _waveform(
@@ -433,15 +429,28 @@ def _waveform(
     xlabel=None,
     line_scale=1.0,
     human_color=HUMAN_TRACE,
+    human_width=0.9,
     zero_linestyle="-",
     zero_color=GRID,
 ) -> None:
-    """Every retained subject in grey behind the policy means, no spread bands."""
+    """Every retained subject in grey behind the policy means.
+
+    A policy entry may carry a fourth element, its across-seed SD, drawn as a
+    band around the mean; otherwise the policy has no band.
+    """
     for subject in np.asarray(human, dtype=float):
         ax.plot(
-            PHASE, subject, color=human_color, linewidth=0.9 * line_scale, alpha=0.75, zorder=2, solid_capstyle="round"
+            PHASE,
+            subject,
+            color=human_color,
+            linewidth=human_width * line_scale,
+            alpha=0.75,
+            zorder=2,
+            solid_capstyle="round",
         )
-    for mean, color, linestyle in policies:
+    for mean, color, linestyle, *spread in policies:
+        if spread and spread[0] is not None:
+            ax.fill_between(PHASE, mean - spread[0], mean + spread[0], color=color, alpha=0.12, lw=0, zorder=4)
         ax.plot(
             PHASE, mean, color=color, linewidth=2.1 * line_scale, linestyle=linestyle, zorder=6, solid_capstyle="round"
         )
@@ -457,40 +466,78 @@ def _waveform(
     _style_axis(ax)
 
 
-def _metric_bars(ax, channel_labels, series, *, ylabel, title, seed=0) -> None:
-    """Grouped vertical bars with every underlying observation drawn on top."""
+def _metric_bars(
+    ax, channel_labels, series, *, ylabel, title, seed=0, human=True, human_points=True, point_size=4.0
+) -> None:
+    """Grouped vertical bars with every underlying observation drawn on top.
+
+    With ``human`` the first series is the Gait120 reference, drawn lighter;
+    ``human_points=False`` leaves its observations off, so the dots of a panel
+    are the policies' alone. A series may carry a fifth element, one
+    ``SubjectSpread`` per channel: its observations are then subjects, each
+    drawn with a whisker for its SD over seeds, and the bar shows the
+    ``SubjectSpread``'s own mean and SD (over seeds) instead of the subjects'.
+    The human bar then carries no error bar and lighter dots.
+    """
     rng = np.random.default_rng(seed)
     n_series = len(series)
     bar_width = 0.84 / n_series
     centers = np.arange(len(channel_labels), dtype=float)
 
-    for position, (_, color, hatch, values) in enumerate(series):
+    subject_mode = any(len(entry) > 4 and entry[4] is not None for entry in series)
+    for position, (_, color, hatch, values, *extra) in enumerate(series):
+        is_human = human and position == 0
+        spreads = extra[0] if extra and extra[0] is not None else [None] * len(values)
         offsets = centers + (2 * position - (n_series - 1)) * bar_width / 2
-        means = np.array([np.mean(v) if len(v) else np.nan for v in values])
-        sds = np.array([np.std(v) if len(v) else np.nan for v in values])
+        means = np.array(
+            [
+                s.bar_mean if s is not None else np.mean(v) if len(v) else np.nan
+                for v, s in zip(values, spreads, strict=True)
+            ]
+        )
+        sds = np.array(
+            [
+                s.bar_sd if s is not None else np.std(v) if len(v) else np.nan
+                for v, s in zip(values, spreads, strict=True)
+            ]
+        )
+        if subject_mode and is_human:
+            sds = None
         ax.bar(
             offsets,
             means,
             width=bar_width * 0.86,  # surface gap between adjacent bars
             yerr=sds,
-            color=color,
-            alpha=0.45 if position == 0 else 0.75,  # position 0 is the human reference
+            color=_tint(color) if hatch == DASHED_BAR else color,
+            alpha=0.45 if human and position == 0 else 0.75,  # position 0 is the human reference
             edgecolor=color,
-            linewidth=0.8,
-            hatch=hatch,
+            linewidth=1.6 if hatch == DASHED_BAR else 0.8,
+            linestyle=(0, (2.2, 1.3)) if hatch == DASHED_BAR else "-",
+            hatch=None if hatch == DASHED_BAR else hatch,
             error_kw={"ecolor": INK_MUTED, "elinewidth": 0.7, "capsize": 1.5},
             zorder=3,
         )
-        for offset, points in zip(offsets, values, strict=True):
-            if not len(points):
+        for offset, points, spread in zip(offsets, values, spreads, strict=True):
+            if not len(points) or (human and position == 0 and not human_points):
                 continue
             jitter = rng.uniform(-bar_width * 0.22, bar_width * 0.22, size=len(points))
+            if spread is not None:
+                ax.vlines(
+                    offset + jitter,
+                    np.asarray(points) - spread.sd,
+                    np.asarray(points) + spread.sd,
+                    color=color,
+                    linewidth=0.6,
+                    alpha=0.7,
+                    zorder=4.5,
+                )
+            scale = (0.3 if is_human else 0.45) if subject_mode else 1.0
             ax.scatter(
                 offset + jitter,
                 points,
-                s=4.0,
+                s=point_size * scale,
                 color=color,
-                alpha=0.85,
+                alpha=0.5 if subject_mode and is_human else 0.85,
                 edgecolor=SURFACE,
                 linewidth=0.3,
                 zorder=5,
@@ -510,109 +557,18 @@ def _metric_bars(ax, channel_labels, series, *, ylabel, title, seed=0) -> None:
     ax.margins(y=0.10)
 
 
-def _bar_groups(data: dict) -> list[tuple]:
-    """Slot, title, labels, channels and metric keys for each bar panel."""
-    joint_labels = [short for *_, short in JOINTS]
-    joint_keys = [channel for channel, *_ in JOINTS]
-    human_joint = data["human_metrics"]
-    human_kinetics = data["kinetics_human_metrics"]
-    torque_unit = data["torque_unit"]
-    grf_unit = data["grf_unit"]
-    return [
-        (
-            (0, slice(0, 2)),
-            (0, slice(2, 4)),
-            "Joint angles",
-            joint_labels,
-            joint_keys,
-            (human_joint["joint_corr"], human_joint["joint_rmse"]),
-            ("joint_corr", "joint_rmse"),
-            ("Pearson r", "RMSE [deg]"),
-        ),
-        (
-            (1, slice(0, 2)),
-            (1, slice(2, 4)),
-            "Joint moments",
-            joint_labels,
-            joint_keys,
-            (human_kinetics["torque_corr"], human_kinetics["torque_rmse"]),
-            ("torque_corr", "torque_rmse"),
-            ("Pearson r", f"RMSE [{torque_unit}]"),
-        ),
-        (
-            (2, 2),
-            (2, 3),
-            "Vertical GRF",
-            [""],
-            [GRF_CHANNEL],
-            (human_kinetics["grf_corr"], human_kinetics["grf_rmse"]),
-            ("grf_corr", "grf_rmse"),
-            ("Pearson r", f"RMSE [{grf_unit}]"),
-        ),
-        (
-            (2, slice(0, 2)),
-            None,  # policy muscle signal and normalized EMG share no scale, so no RMSE
-            f"Muscle {data.get('muscle_signal', 'activation')} vs EMG",
-            [short for _, _, short in MUSCLES],
-            [muscle for muscle, _, _ in MUSCLES],
-            (human_joint["muscle_corr"], None),
-            ("muscle_corr", None),
-            ("Pearson r", None),
-        ),
-    ]
+class SubjectSpread(NamedTuple):
+    """Per-subject dots of a seed-averaged bar: each subject's SD over seeds, and the bar's mean/SD over seeds."""
+
+    sd: np.ndarray
+    bar_mean: float
+    bar_sd: float
 
 
-def _anatomy_legend(fig, slot, anatomy_dir: Path) -> None:
-    """Place Blender anatomy with vector callouts, independent of policy colours."""
-    legend = json.loads((anatomy_dir / "legend.json").read_text())
-    views = slot.subgridspec(1, 3, wspace=0.08)
-    muscle_labels = {"vaslat_r": "VL", "tibant_r": "TA", "bflh_r": "BF", "gasmed_r": "GM"}
-    for index, (view, title) in enumerate(
-        [
-            ("anterior", "Anterior"),
-            ("posterior", "Posterior"),
-            ("angles", "Sagittal"),
-        ]
-    ):
-        ax = fig.add_subplot(views[index])
-        ax.imshow(plt.imread(anatomy_dir / f"{view}.png"), extent=(0, 1, 0, 1), aspect="auto")
-        ax.set(xlim=(0, 1), ylim=(0, 1))
-        ax.axis("off")
-        ax.set_title(title, fontsize=12, color=INK_MUTED, pad=10)
-        for key, point in legend["projections"][view].items():
-            color = INK if view == "angles" else legend["highlight_color"]
-            label = key if view == "angles" else muscle_labels[key]
-            label_x = 0.98 if view == "angles" else 0.04
-            ax.annotate(
-                label,
-                xy=point,
-                xytext=(label_x, point[1] + 0.015),
-                ha="right" if view == "angles" else "left",
-                va="center",
-                fontsize=12,
-                fontweight="bold",
-                color=color,
-                arrowprops={"arrowstyle": "-", "color": color, "lw": 0.9},
-                bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.2, "alpha": 0.9},
-            )
-    bounds = slot.get_position(fig)
-    fig.text(
-        (bounds.x0 + bounds.x1) / 2,
-        bounds.y1 + 0.047,
-        "MyoFullBody · right leg",
-        ha="center",
-        fontsize=TITLE_SIZE,
-    )
-    fig.text(
-        bounds.x0,
-        bounds.y0 - 0.035,
-        "VL  Vastus lateralis     BF  Biceps femoris (long head)\nTA  Tibialis anterior     GM  Gastrocnemius medialis",
-        ha="left",
-        va="top",
-        fontsize=10,
-        color=INK_MUTED,
-        linespacing=1.6,
-    )
+def _tint(color, amount: float = 0.55):
+    """``color`` mixed toward white, so a hatch drawn in ``color`` reads on it."""
+    rgb = np.asarray(mpl.colors.to_rgb(color))
+    return tuple(rgb + (1.0 - rgb) * amount)
 
 
 def _pose_images(sequence_dir: Path, manifest: dict, category: str) -> list[np.ndarray]:
@@ -705,32 +661,6 @@ def _stance_bar(ax, stance: Sequence[bool | None], *, fontsize: float = 13) -> N
     ax.axis("off")
 
 
-# The leg faces right: anterior VL and TA are labelled in front, posterior BF
-# and GM behind, each leader ending on the muscle belly.
-MUSCLE_POSE_LABELS = [("vaslat_r", "VL", 20), ("tibant_r", "TA", 20), ("bflh_r", "BF", -22), ("gasmed_r", "GM", -22)]
-
-
-def label_pose(strip, to_data, labels, *, dot=None) -> None:
-    """Label the heel-strike pose; a negative offset places the label behind the leg."""
-    for name, label, dx in labels:
-        x, y = to_data(0, name)
-        strip.annotate(
-            label,
-            (x, y),
-            xytext=(dx, 0),
-            textcoords="offset points",
-            ha="right" if dx < 0 else "left",
-            va="center",
-            fontsize=14.5,
-            color=INK,
-            zorder=6,
-            annotation_clip=False,
-            arrowprops={"arrowstyle": "-", "lw": 0.7, "color": INK_MUTED, "shrinkA": 1.5, "shrinkB": 0},
-        )
-        if dot:
-            strip.plot(x, y, "o", ms=3.4, mfc=dot, mec=SURFACE, mew=0.6, zorder=7, clip_on=False)
-
-
 def label_joints_column(fig, strip, to_data, labels, *, offset_pt=24.0, fontsize=14.5) -> None:
     """Label the heel-strike pose's joints in one column behind the leg.
 
@@ -790,433 +720,9 @@ def _muscle_colour_bar(
         cbar.set_label(label, fontsize=13, color=INK_MUTED, labelpad=4)
 
 
-def _render_overlay_figure(data: dict, output_dir: Path, sequence_dir: Path) -> Path:
-    """Gait120 mean against each policy mean, drawn as GRF and muscle overlays.
-
-    Every row shares the same policy poses, so only the overlay differs: the
-    vertical GRF arrow, the muscle colour on one absolute 0-1 scale, and the
-    stance bar where that row's mean vertical GRF exceeds 0.05 BW.
-    """
-    manifest = json.loads((sequence_dir / "sequence.json").read_text())
-    signal = data.get("muscle_signal", "activation")
-    rows = ["gait120", *[run["id"] for run in data["policies"]]]
-    stride_kinetics = manifest.get("kinetics_window", "left_heel_strike") == "right_stride"
-    runs = {run["id"]: run for run in data["policies"]}
-    fig = plt.figure(figsize=(15.5, 1.62 * len(rows) + 1.5))
-    grid = fig.add_gridspec(
-        len(rows) + 1,
-        3,
-        width_ratios=[0.34, 1, 1],
-        height_ratios=[*[1] * len(rows), 0.16],
-        left=0.01,
-        right=0.985,
-        top=1 - 0.95 / fig.get_figheight(),
-        bottom=0.02,
-        wspace=0.26,
-        hspace=0.18,
-    )
-    for col, (title, subtitle) in enumerate(
-        [
-            ("Vertical GRF", "Mean right-foot force" + ("" if stride_kinetics else ", 1.00 s from left heel strike")),
-            (f"Muscle {signal} vs EMG", f"Mean {signal} (policies) and MVC-norm. EMG (Gait120), one 0–1 scale"),  # noqa: RUF001
-        ],
-        start=1,
-    ):
-        box = grid[0, col].get_position(fig)
-        fig.text(box.x0, 1 - 0.36 / fig.get_figheight(), title, fontsize=16, fontweight="bold", va="baseline")
-        fig.text(box.x0, 1 - 0.6 / fig.get_figheight(), subtitle, fontsize=12, color=INK_MUTED, va="baseline")
-
-    for row, key in enumerate(rows):
-        overlay = manifest["overlays"][f"compare_{key}"]
-        label_ax = fig.add_subplot(grid[row, 0])
-        label_ax.axis("off")
-        if key == "gait120":
-            label_ax.plot([0.02, 0.17], [0.55, 0.55], color=HUMAN_TRACE, lw=2.4, transform=label_ax.transAxes)
-            name = overlay["label"]
-        else:
-            run = runs[key]
-            label_ax.plot(
-                [0.02, 0.17],
-                [0.55, 0.55],
-                color=run["color"],
-                lw=2.4,
-                linestyle=_line_style(run["linestyle"]),
-                transform=label_ax.transAxes,
-            )
-            name = run["label"]
-        # Long run names wrap at their hyphens so they stay inside the label column.
-        lines = [textwrap.fill(part, 24, break_on_hyphens=True) for part in name.replace(" (", "\n(").split("\n")]
-        label_ax.text(
-            0.22,
-            0.55,
-            "\n".join(lines),
-            fontsize=13,
-            va="center",
-            ha="left",
-            linespacing=1.35,
-            transform=label_ax.transAxes,
-        )
-        for col, category in enumerate(("kinetics", "muscles"), start=1):
-            cell = grid[row, col].subgridspec(2, 1, height_ratios=[1, 0.13], hspace=0.06)
-            strip = fig.add_subplot(cell[0])
-            to_data = _pose_strip(fig, strip, sequence_dir, manifest, f"{category}_compare_{key}")
-            # Stance is known per row only on the kinetics window; the muscle
-            # strips follow the right stride, whose policy stance the cache lacks.
-            if category == "kinetics" or stride_kinetics:
-                _stance_bar(fig.add_subplot(cell[1]), overlay["stance"])
-            if row == 0 and category == "muscles":
-                label_pose(strip, to_data, MUSCLE_POSE_LABELS, dot=INK)
-        if row == 0:
-            # A rule separates the human reference from the policies.
-            y = grid[0, 0].get_position(fig).y0 - 0.006
-            fig.add_artist(Line2D([0.01, 0.985], [y, y], color=GRID, lw=0.9, transform=fig.transFigure))
-
-    # The colour key sits in the free cell under the row labels.
-    key = fig.add_subplot(grid[len(rows), 0])
-    key.axis("off")
-    _muscle_colour_bar(fig, key, manifest, f"{signal.capitalize()} / MVC-norm. EMG", bounds=(0.06, 0.2, 0.8, 0.45))
-    for col in (1, 2):
-        seconds = col == 1 and not stride_kinetics
-        axis = fig.add_subplot(grid[len(rows), col])
-        axis.set(xlim=(0, 100), yticks=[])
-        axis.set_xticks(manifest["phases"])
-        axis.set_xticklabels([f"{phase / 100:.1f}" if seconds else f"{phase}%" for phase in manifest["phases"]])
-        axis.tick_params(labelsize=12, length=3, colors=INK_MUTED)
-        axis.spines[["left", "right", "top"]].set_visible(False)
-        axis.set_xlabel("Time from left heel strike [s]" if seconds else XLABEL, fontsize=13)
-        axis.patch.set_alpha(0)
-
-    stem = output_dir / "gait120_overlays"
-    for suffix in ("png", "svg", "pdf"):
-        fig.savefig(stem.with_suffix(f".{suffix}"), dpi=300, bbox_inches="tight")
-    plt.close(fig)
-    return stem.with_suffix(".png")
-
-
-def _render_sequence_figure(data: dict, output_dir: Path, sequence_dir: Path) -> Path:
-    """Waveform columns under lateral pose strips, then one column of metrics.
-
-    Columns A-C share the right-stride phase axis, and every pose sits on the
-    tick of the phase it shows. Column D holds the subject-matched agreement
-    bars for all three layers, which keeps the figure wide rather than tall.
-    """
-    manifest = json.loads((sequence_dir / "sequence.json").read_text())
-    signal = data.get("muscle_signal", "activation")
-    right_stride = data.get("kinetics_window", "left_heel_strike") == "right_stride"
-    fig = plt.figure(figsize=(23.5, 12.2))
-    columns = fig.add_gridspec(
-        1,
-        6,
-        width_ratios=[1, 0.03, 1, 1, 0.02, 0.95],
-        left=0.048,
-        right=0.988,
-        bottom=0.055,
-        top=0.952,
-        wspace=0.40,
-    )
-    groups = _bar_groups(data)
-    phases = manifest["phases"]
-    slots = (0, 2, 3, 5)  # gridspec column of A, B, C and D
-
-    def series(group, metric):
-        _, _, _, _, keys, human_source, run_keys, _ = group
-        return [
-            ("Gait120 between-subject", HUMAN_BAR, "///", [_finite(human_source[metric][k]) for k in keys]),
-            *[
-                (
-                    run["label"],
-                    run["color"],
-                    "\\\\" if _is_dashed(run["linestyle"]) else None,
-                    [_finite(run[run_keys[metric]][k]) for k in keys],
-                )
-                for run in data["policies"]
-            ],
-        ]
-
-    def waveform(slot, key, names, channel, human_key, title, ylabel, *, bottom=False, seconds=False):
-        ax = fig.add_subplot(slot)
-        index = data[names].index(channel)
-        _waveform(
-            ax,
-            data[human_key][:, index],
-            [(run[key][index], run["color"], _line_style(run["linestyle"])) for run in data["policies"]],
-            title=title,
-            ylabel=ylabel,
-            xlabel=("Time from left heel strike [s]" if seconds else XLABEL) if bottom else None,
-        )
-        ax.set_title(title, loc="left", fontsize=17.5, pad=3)
-        ax.set_ylabel(ylabel, fontsize=16, labelpad=3)
-        ax.xaxis.label.set_fontsize(17.5)
-        ax.tick_params(labelsize=15)
-        ax.set_xticks(phases)
-        ax.set_xticklabels([f"{p / 100:.1f}" for p in phases] if seconds else [str(p) for p in phases])
-        for phase in phases[1:-1]:
-            ax.axvline(phase, color=GRID, linewidth=0.7, alpha=0.8, zorder=0)
-        if not bottom:
-            ax.tick_params(labelbottom=False)
-        return ax
-
-    def bars(slot, labels, values, ylabel, seed, title=None):
-        ax = fig.add_subplot(slot)
-        _metric_bars(ax, labels, values, ylabel=ylabel, title="", seed=seed)
-        ax.set_ylabel(ylabel, fontsize=16, labelpad=3)
-        ax.tick_params(labelsize=15)
-        if title:
-            ax.set_title(title, loc="left", fontsize=17.5, pad=3)
-        return ax
-
-    def header(col, title, subtitle=None):
-        # Narrow spacer columns sit after A, so B's first pose clears A's
-        # last, and before D, which sets it further right.
-        box = columns[slots[col]].get_position(fig)
-        fig.text(box.x0 - 0.032, 0.970, "ABCD"[col], fontsize=26, fontweight="bold", ha="left", va="baseline")
-        fig.text(box.x0, 0.970, title, fontsize=21, fontweight="bold", ha="left", va="baseline")
-        if subtitle:
-            fig.text(box.x0, 0.949, subtitle, fontsize=15.5, color=INK_MUTED, ha="left", va="baseline")
-        return box
-
-    headers = [
-        ("joints", "Joint kinematics", None),
-        ("kinetics", "Joint moments & GRF", None if right_stride else "Left heel strike → +1.00 s"),
-        ("muscles", f"Muscle {signal} vs EMG", None),
-    ]
-    for col, (category, title, subtitle) in enumerate(headers):
-        box = header(col, title, subtitle)
-        block = columns[slots[col]].subgridspec(3, 1, height_ratios=[1.18, 0.42, 5.6], hspace=0.0)
-        first_axis = len(fig.axes)
-        strip = fig.add_subplot(block[0])
-        to_data = _pose_strip(
-            fig, strip, sequence_dir, manifest, category if category == "joints" else f"{category}_gait120"
-        )
-        stance_ax = block[1].subgridspec(3, 1, height_ratios=[0.12, 0.38, 1.0], hspace=0)[1]
-        # Column B follows the kinetics window; A and C the right stride.
-        _stance_bar(
-            fig.add_subplot(stance_ax),
-            manifest["overlays"]["gait120"]["stance"] if category == "kinetics" else manifest["cycle_stance"],
-        )
-
-        if col == 0:
-            label_pose(
-                strip,
-                to_data,
-                [("hip_flexion_r", "Hip", -24), ("knee_angle_r", "Knee", -24), ("ankle_angle_r", "Ankle", -24)],
-            )
-            # Same four-row grid as B and C, so panels match; the fourth row
-            # holds the legend.
-            waves = block[2].subgridspec(4, 1, hspace=0.40)
-            for row, (channel, angle, _, _) in enumerate(JOINTS):
-                waveform(
-                    waves[row],
-                    "avg_joint",
-                    "joint_names",
-                    channel,
-                    "human_joint",
-                    angle,
-                    "Angle [deg]",
-                    bottom=row == 2,
-                )
-            legend_slot = waves[3]
-        elif col == 1:
-            waves = block[2].subgridspec(4, 1, hspace=0.40)
-            for row, (channel, _, moment, _) in enumerate(JOINTS):
-                waveform(
-                    waves[row],
-                    "avg_torque",
-                    "torque_names",
-                    channel,
-                    "human_torque",
-                    moment,
-                    f"[{data['torque_unit']}]",
-                    seconds=not right_stride,
-                )
-            waveform(
-                waves[3],
-                "avg_grf",
-                "grf_names",
-                GRF_CHANNEL,
-                "human_grf",
-                "Vertical GRF",
-                f"[{data['grf_unit']}]",
-                bottom=True,
-                seconds=not right_stride,
-            )
-        else:
-            label_pose(strip, to_data, MUSCLE_POSE_LABELS, dot=INK)
-            # In the gutter before column D, clear of the title and the poses.
-            _muscle_colour_bar(
-                fig,
-                strip,
-                manifest,
-                manifest["overlays"]["gait120"]["colour_label"].replace(" (", "\n("),
-                bounds=(1.17, 0.12, 0.025, 0.8),
-                orientation="vertical",
-            )
-            waves = block[2].subgridspec(4, 1, hspace=0.40)
-            for row, (muscle, name, short) in enumerate(MUSCLES):
-                ax = waveform(
-                    waves[row],
-                    "avg_muscle",
-                    "muscle_names",
-                    muscle,
-                    "human_muscle",
-                    f"{short} · {name}",
-                    signal.capitalize(),
-                    bottom=row == 3,
-                )
-                # Policy signal and MVC-normalized EMG share one 0-1 scale; the
-                # right axis mirrors it so each side names its own trace.
-                emg = ax.secondary_yaxis("right")
-                emg.set_ylabel("MVC-norm. EMG", fontsize=16, labelpad=4, color=INK_MUTED)
-                emg.tick_params(labelsize=15, length=3, width=0.7, pad=2)
-                emg.spines["right"].set_color(INK_MUTED)
-        fig.align_ylabels([ax for ax in fig.axes[first_axis:] if ax.get_ylabel()])
-
-    # Column D: agreement with Gait120, one section per physiological column.
-    box = header(3, "Policy comparison")
-    # The hatched human bars are only in this column, so their key sits here.
-    fig.legend(
-        handles=[
-            Patch(facecolor=HUMAN_BAR, alpha=0.45, hatch="///", edgecolor=HUMAN_BAR, label="Gait120 between-subject")
-        ],
-        loc="upper left",
-        bbox_to_anchor=(box.x0 - 0.004, 0.944),
-        frameon=False,
-        fontsize=15,
-        handlelength=1.9,
-        handletextpad=0.5,
-        borderaxespad=0,
-        borderpad=0,
-    )
-    # The first row is a spacer that keeps the subtitle clear of the first bar title.
-    rows = columns[slots[3]].subgridspec(6, 1, height_ratios=[0.06, 1, 1, 1, 1, 1.15], hspace=0.66)
-    metrics = [rows[index] for index in range(1, 6)]
-    first_axis = len(fig.axes)
-    for metric in range(2):
-        bars(
-            metrics[metric],
-            groups[0][3],
-            series(groups[0], metric),
-            groups[0][-1][metric],
-            metric,
-            title="Joint angles" if metric == 0 else None,
-        )
-    torque_series, grf_series = series(groups[1], 0), series(groups[2], 0)
-    combined = [(a[0], a[1], a[2], a[3] + b[3]) for a, b in zip(torque_series, grf_series, strict=True)]
-    bars(metrics[2], ["Hip", "Knee", "Ankle", "vGRF"], combined, "Pearson r", 2, title="Joint moments & vGRF")
-    errors = metrics[3].subgridspec(1, 2, width_ratios=[3, 1.15], wspace=0.40)
-    bars(errors[0], groups[1][3], series(groups[1], 1), f"RMSE [{data['torque_unit']}]", 3)
-    bars(errors[1], ["vGRF"], series(groups[2], 1), f"RMSE [{data['grf_unit']}]", 4)
-    bars(metrics[4], groups[3][3], series(groups[3], 0), "Pearson r", 6, title=f"Muscle {signal} vs EMG")
-    fig.align_ylabels([ax for ax in fig.axes[first_axis:] if abs(ax.get_position().x0 - box.x0) < 1e-3])
-
-    # The legend fills column A's free fourth row: Gait120 in one row on top,
-    # the policies in a 2 x 2 block below under the label prefix they share.
-    labels = [run["label"] for run in data["policies"]]
-    prefix = labels[0].split(" (")[0] if all(" (" in label for label in labels) else ""
-    if prefix and all(label.startswith(f"{prefix} (") for label in labels):
-        labels = [label[len(prefix) + 2 :].rstrip(")") for label in labels]
-    else:
-        prefix = "Policies"
-    # A shared stem such as "mm-motions-" also moves into the title.
-    stem = os.path.commonprefix(labels)
-    stem = stem[: stem.rfind("-") + 1] if "-" in stem else ""
-    if stem and all(label[len(stem) :] for label in labels):
-        prefix, labels = f"{prefix} · {stem.rstrip('-')}", [label[len(stem) :] for label in labels]
-    legend_ax = fig.add_subplot(legend_slot)
-    legend_ax.axis("off")
-    style = {
-        "frameon": False,
-        "fontsize": 15.5,
-        "title_fontsize": 16.5,
-        "handlelength": 1.9,
-        "ncol": 2,
-        "borderaxespad": 0,
-        "labelspacing": 0.4,
-        "columnspacing": 1.1,
-        "handletextpad": 0.5,
-        "alignment": "left",
-    }
-    human = legend_ax.legend(
-        handles=[Line2D([], [], color=HUMAN_TRACE, lw=1.4, label="Subjects")],
-        title="Gait120",
-        loc="upper left",
-        bbox_to_anchor=(0.04, 0.93),
-        **style,
-    )
-    legend_ax.add_artist(human)
-    policies = legend_ax.legend(
-        handles=[
-            Line2D([], [], color=r["color"], lw=2.2, linestyle=_line_style(r["linestyle"]), label=label)
-            for r, label in zip(data["policies"], labels, strict=True)
-        ],
-        title=prefix,
-        loc="upper left",
-        bbox_to_anchor=(0.04, 0.47),
-        **{
-            **style,
-            "ncol": len(labels) if len(labels) <= 4 and max(map(len, labels)) <= 4 else 2,
-            "columnspacing": 0.8,
-            "handlelength": 1.7,
-        },
-    )
-    for legend in (human, policies):
-        legend.get_title().set_fontweight("bold")
-    # The box is sized from the drawn legends, so their text always sits inside.
-    renderer = fig.canvas.get_renderer()
-    extent = mpl.transforms.Bbox.union([legend.get_window_extent(renderer) for legend in (human, policies)])
-    (x0, y0), (x1, y1) = legend_ax.transAxes.inverted().transform(extent.get_points())
-    pad_x, pad_y = 0.035, 0.07
-    legend_ax.add_patch(
-        FancyBboxPatch(
-            (x0 - pad_x, y0 - pad_y),
-            x1 - x0 + 2 * pad_x,
-            y1 - y0 + 2 * pad_y,
-            boxstyle="round,pad=0,rounding_size=0.03",
-            transform=legend_ax.transAxes,
-            facecolor=SURFACE,
-            edgecolor=GRID,
-            linewidth=1.0,
-            clip_on=False,
-            zorder=0,
-        )
-    )
-
-    # Preserve exactly the original channel-wise metric export, regardless of layout.
-    rows_csv = []
-    for group in groups:
-        for metric in range(2):
-            if group[1] is None and metric == 1:
-                continue
-            for label, _, _, values in series(group, metric):
-                for key, sample in zip(group[4], values, strict=True):
-                    rows_csv.append(
-                        {
-                            "signal": group[2],
-                            "channel": key,
-                            "metric": "pearson_r" if metric == 0 else "rmse",
-                            "unit": "" if metric == 0 else group[-1][metric].split("[")[-1].rstrip("]"),
-                            "entity": label,
-                            "n": len(sample),
-                            "mean": float(np.mean(sample)) if len(sample) else np.nan,
-                            "sd": float(np.std(sample)) if len(sample) else np.nan,
-                            "values": ";".join(f"{value:.6g}" for value in sample),
-                        }
-                    )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    stem = _stem(data)
-    for suffix in ("png", "svg", "pdf"):
-        fig.savefig(output_dir / f"{stem}.{suffix}", dpi=300, bbox_inches="tight")
-    plt.close(fig)
-    with (output_dir / f"{stem}_metrics.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows_csv[0]))
-        writer.writeheader()
-        writer.writerows(rows_csv)
-    return output_dir / f"{stem}.png"
-
-
-# Pose labels of the extended muscle strips: anterior muscles in front of the
+# Pose labels of the muscle strips: anterior muscles in front of the
 # leg (positive offset), the rest behind it, where the next pose leaves room.
-EXTENDED_POSE_SIDES = {
+POSE_LABEL_SIDES = {
     "vaslat_r": 1,
     "vasmed_r": 1,
     "recfem_r": 1,
@@ -1237,14 +743,14 @@ def label_pose_stacked(fig, strip, to_data, names, *, offset_pt=22.0, gap_pt=15.
     Each side's labels keep their top-to-bottom order and at least ``gap_pt``
     between baselines, centred on the muscle bellies they point to.
     """
-    short = {muscle: label for muscle, _, label in EXTENDED_MUSCLES}
+    short = {muscle: label for muscle, _, label in MUSCLES}
     box = strip.get_position()
     (x0, x1), (y0, y1) = strip.get_xlim(), strip.get_ylim()
     x_per_pt = (x1 - x0) / (box.width * fig.get_figwidth() * 72)
     y_per_pt = (y1 - y0) / (box.height * fig.get_figheight() * 72)
     for side in (1, -1):
         points = sorted(
-            ((to_data(0, name), name) for name in names if EXTENDED_POSE_SIDES[name] == side),
+            ((to_data(0, name), name) for name in names if POSE_LABEL_SIDES[name] == side),
             key=lambda item: -item[0][1],
         )
         if not points:
@@ -1274,31 +780,97 @@ def label_pose_stacked(fig, strip, to_data, names, *, offset_pt=22.0, gap_pt=15.
             strip.plot(x, y, "o", ms=3.4, mfc=INK, mec=SURFACE, mew=0.6, zorder=7, clip_on=False)
 
 
-def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) -> Path:
-    """The sequence layout with every right-leg joint angle and EMG muscle.
+def load_action_std(path: Path, runs: list[dict]) -> dict[str, dict[str, tuple[float, float, float]]]:
+    """Per policy and actuator, the (mean, min, max) final action std over its distinct checkpoints.
 
-    Columns follow the main figure: A joint angles, B moments and vertical
-    GRF, C muscles split into a thigh and a shank column, each under its own
-    pose strip, and D the subject-matched agreement for every channel. With a
-    ``right_stride`` analysis B shares A's phase axis, and the few undefined
-    percent at the end of each policy kinetics cycle are drawn bridged (see
-    ``_circular_fill``). Angles
-    and moments are those of ``EXTENDED_JOINTS`` and ``EXTENDED_MOMENTS`` the
-    analysis holds, so an ``extended_channels`` analysis adds the hip
-    adduction/rotation, subtalar and MTP channels. Render the poses with
-    ``render_gait120_sequence.py --extended``.
+    A seed-averaged policy pools the checkpoints of its member rollouts; repeated
+    rollouts of one checkpoint count once.
+    """
+    by_policy: dict[str, dict[str, dict[str, float]]] = {}
+    with path.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            by_policy.setdefault(row["policy_id"], {}).setdefault(row["checkpoint"], {})[row["actuator"]] = float(
+                row["std"]
+            )
+    table = {}
+    for run in runs:
+        members = run.get("seeds", [run["id"]])
+        missing = [member for member in members if member not in by_policy]
+        if missing:
+            raise SystemExit(f"--action_std_csv has no rows for policy id(s) {missing}")
+        checkpoints = {ckpt: stds for member in members for ckpt, stds in by_policy[member].items()}
+        actuators = set.intersection(*(set(stds) for stds in checkpoints.values()))
+        table[run["id"]] = {
+            name: (
+                float(np.mean(values := [stds[name] for stds in checkpoints.values()])),
+                float(np.min(values)),
+                float(np.max(values)),
+            )
+            for name in actuators
+        }
+    return table
+
+
+ACTION_STD_LIMITS = (0.02, 3.0)  # shared log scale of every std strip
+
+
+def _action_std_strip(fig, ax, runs: list[dict], table: dict, actuator: str, *, labels: bool, title: bool) -> None:
+    """A narrow log-scale strip right of ``ax``: one dot per policy at its final std of ``actuator``."""
+    box = ax.get_position()
+    width_in, offset_in = 0.38, 0.05
+    strip = fig.add_axes([box.x1 + offset_in / fig.get_figwidth(), box.y0, width_in / fig.get_figwidth(), box.height])
+    strip.set_yscale("log")
+    strip.set_ylim(*ACTION_STD_LIMITS)
+    strip.set_xlim(-0.7, len(runs) - 0.3)
+    for level in (0.1, 1.0):
+        strip.axhline(level, color=GRID, linewidth=0.8, zorder=1)
+    for position, run in enumerate(runs):
+        mean, low, high = table[run["id"]][actuator]
+        strip.vlines(position, low, high, color=run["color"], linewidth=1.3, zorder=2)
+        strip.scatter(
+            position,
+            mean,
+            s=17,
+            color=SURFACE if _is_dashed(run["linestyle"]) else run["color"],
+            edgecolor=run["color"],
+            linewidth=1.1,
+            zorder=3,
+        )
+    strip.set_xticks([])
+    strip.yaxis.tick_right()
+    strip.tick_params(axis="y", which="both", length=0 if not labels else 2.5, labelsize=12, colors=INK_MUTED, pad=1)
+    strip.yaxis.set_minor_locator(mpl.ticker.NullLocator())
+    strip.set_yticks([0.1, 1.0], ["0.1", "1"] if labels else [])
+    for side in ("top", "left", "bottom"):
+        strip.spines[side].set_visible(False)
+    strip.spines["right"].set_color(GRID)
+    strip.spines["right"].set_visible(labels)
+    strip.patch.set_alpha(0)
+    if title:
+        strip.set_title("σ", fontsize=16, color=INK_MUTED, pad=3)  # noqa: RUF001
+
+
+def render_figure(data: dict, output_dir: Path, sequence_dir: Path) -> Path:
+    """Draw the figure and write its PNG, SVG, PDF and metric table.
+
+    Columns: a joint angles, b moments and vertical GRF, c muscles split into a
+    thigh and a shank column, each under its own pose strip, and d the
+    subject-matched agreement averaged over each layer's channels, plus muscle
+    RSA and peak-height error. Each policy trace is drawn only over the phases
+    where all of its signals are defined, so every column shows one stride.
     """
     manifest = json.loads((sequence_dir / "sequence.json").read_text())
-    groups = manifest.get("muscle_groups")
-    if not groups:
-        raise SystemExit(f"{sequence_dir} has no muscle groups; render it with render_gait120_sequence.py --extended")
-    names = {muscle: (name, short) for muscle, name, short in EXTENDED_MUSCLES}
-    signal = data.get("muscle_signal", "activation")
-    right_stride = data.get("kinetics_window", "left_heel_strike") == "right_stride"
+    if not manifest.get("shared_simulated_stride") or not manifest.get("muscle_groups"):
+        raise SystemExit(f"{sequence_dir} was not rendered by the current render_gait120_sequence.py; re-render it.")
+    groups = manifest["muscle_groups"]
+    names = {muscle: (name, short) for muscle, name, short in MUSCLES}
+    signal = data["muscle_signal"]
     phases = manifest["phases"]
+    grf_display_unit = "body weight" if data["grf_unit"] == "BW" else data["grf_unit"]
     runs = data["policies"]
-    joints = [joint for joint in EXTENDED_JOINTS if joint[0] in data["joint_names"]]
-    moments = [moment for moment in EXTENDED_MOMENTS if moment[0] in data["torque_names"]]
+    shared_phase = [np.isfinite(np.concatenate([run[key] for key in PROFILE_KEYS])).all(axis=0) for run in runs]
+    joints = [joint for joint in JOINTS if joint[0] in data["joint_names"]]
+    moments = [moment for moment in MOMENTS if moment[0] in data["torque_names"]]
     # Column B adds the vertical GRF to its moments; C's fewer muscle rows are
     # taller, so every column ends on one baseline.
     n_rows = max(len(joints), len(moments) + 1)
@@ -1307,20 +879,20 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
 
     # Every height is set in inches, then turned into figure fractions, so the
     # strips are exactly as tall as their poses.
-    row_in, row_gap_in = 1.62, 0.72  # one waveform panel, and the title/tick gap below it
+    row_in, row_gap_in = 1.30, 0.66  # one waveform panel, and the title/tick gap below it
     header_in, stance_in = 0.78, 0.80  # the stance bar, then room for the first panel title
-    legend_in = 1.25  # x labels of the bottom row, then the legend
+    legend_in = 2.9  # x labels of the bottom row, then the two legend rows
     d_width = max(1.05, 0.2 * max(len(joints), len(moments) + 1))
     # A, B, C-thigh and C-shank sit exactly one pose step apart, so their four
     # strips read as one evenly spaced sequence of cycles; the gap still clears
     # the next column's y tick labels (units sit in the panel titles, so there
     # is no y label to clear). Each C strip labels its 0 % pose on the left,
     # over its neighbour's 100 % pose, so those labels carry a white halo.
-    col_in = 4.2
+    col_in = 4.6
     step = phases[1] - phases[0]
     gap_in = col_in * step / 100
     # The gap before D holds its tick labels and the last pose's overhang.
-    d_in, d_gap_in = 3.85 * d_width, 1.65
+    d_in, d_gap_in = 1.5 * 3.85 * d_width, 1.65
     left_in, right_in = 1.15, 0.3
     width = left_in + 4 * col_in + 3 * gap_in + d_gap_in + d_in + right_in
     fig = plt.figure(figsize=(width, 10.0))
@@ -1352,21 +924,29 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
             fig.text(box.x0, 1 - 0.64 / height, subtitle, fontsize=17, color=INK_MUTED, ha="left", va="baseline")
         return box
 
-    def waveform(slot, key, names_key, channel, human_key, title, unit=None, *, bottom=False, seconds=False):
+    def waveform(slot, key, names_key, channel, human_key, title, unit=None, *, bottom=False):
         ax = fig.add_subplot(slot)
         index = data[names_key].index(channel)
         policies = [run[key][index] for run in runs]
-        if key in ("avg_torque", "avg_grf"):
-            policies = [_circular_fill(trace) for trace in policies]
+        spreads = [_seed_sd(run, key, index) for run in runs]
+        policies = [np.where(mask, trace, np.nan) for mask, trace in zip(shared_phase, policies, strict=True)]
+        spreads = [
+            None if spread is None else np.where(mask, spread, np.nan)
+            for mask, spread in zip(shared_phase, spreads, strict=True)
+        ]
         _waveform(
             ax,
             data[human_key][:, index],
-            [(trace, run["color"], _line_style(run["linestyle"])) for trace, run in zip(policies, runs, strict=True)],
+            [
+                (trace, run["color"], _line_style(run["linestyle"]), spread)
+                for trace, spread, run in zip(policies, spreads, runs, strict=True)
+            ],
             title=title,
             ylabel="",
-            xlabel=("Time from left heel strike [s]" if seconds else XLABEL) if bottom else None,
+            xlabel=XLABEL if bottom else None,
             line_scale=1.3,
             human_color=HUMAN_TRACE,
+            human_width=1.2,
             # Dotted, so the zero reference is not mistaken for a data trace.
             zero_linestyle=(0, (1, 2.5)),
             zero_color=INK_MUTED,
@@ -1376,8 +956,9 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
         ax.xaxis.label.set_fontsize(19.5)
         ax.tick_params(labelsize=17, width=0.9)
         ax.grid(False)
-        ax.set_xticks(phases)
-        ax.set_xticklabels([f"{p / 100:.1f}" for p in phases] if seconds else [str(p) for p in phases])
+        ticks = sorted({*phases, 100})
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([str(p) for p in ticks])
         if not bottom:
             ax.tick_params(labelbottom=False)
         return ax
@@ -1394,7 +975,7 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
         return strip, to_data, block[2].subgridspec(rows, 1, hspace=row_gap_in / panel_in)
 
     # A: every right-leg joint angle.
-    header(slots[0], "A", "Joint kinematics")
+    header(slots[0], "a", "Joint kinematics")
     strip, to_data, waves = column(slots[0], "joints", manifest["cycle_stance"], n_rows)
     label_joints_column(fig, strip, to_data, JOINT_POSE_LABELS, fontsize=16.5)
     for row, (channel, title, _) in enumerate(joints):
@@ -1403,7 +984,7 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
         )
 
     # B: moments and vertical GRF.
-    header(slots[1], "B", "Joint moments & GRF", None if right_stride else "Left heel strike → +1.00 s")
+    header(slots[1], "b", "Joint moments & GRF")
     _, _, waves = column(slots[1], "kinetics_gait120", manifest["overlays"]["gait120"]["stance"], n_rows)
     for row, (channel, moment, _) in enumerate(moments):
         waveform(
@@ -1414,7 +995,6 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
             "human_torque",
             moment,
             data["torque_unit"],
-            seconds=not right_stride,
         )
     waveform(
         waves[len(moments)],
@@ -1423,13 +1003,12 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
         GRF_CHANNEL,
         "human_grf",
         "Vertical GRF",
-        data["grf_unit"],
+        grf_display_unit,
         bottom=True,
-        seconds=not right_stride,
     )
 
     # C: every EMG muscle, one column per group under its own pose strip.
-    header(slots[2], "C", f"Muscle {signal} vs EMG")
+    header(slots[2], "c", f"Muscle {signal} vs EMG")
     for slot, (group, muscles) in zip(slots[2:4], groups.items(), strict=True):
         strip, to_data, waves = column(slot, f"muscles-{group}_gait120", manifest["cycle_stance"], n_muscle_rows)
         # Each group is named on the subtitle line, under the shared C title.
@@ -1454,7 +1033,7 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
             )
         for row, muscle in enumerate(muscles):
             name, short = names[muscle]
-            waveform(
+            ax = waveform(
                 waves[row],
                 "avg_muscle",
                 "muscle_names",
@@ -1463,137 +1042,257 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
                 f"{short} · {name}",
                 bottom=row == len(muscles) - 1,
             )
+            if data.get("action_std"):
+                # Only the right-hand column has room for the scale's tick labels.
+                _action_std_strip(fig, ax, runs, data["action_std"], muscle, labels=slot == slots[3], title=row == 0)
 
     # D: agreement with Gait120 for every channel drawn in A-C.
-    header(slots[4], "D", "Policy comparison")
+    header(slots[4], "d", "Policy comparison")
     human_joint, human_kinetics = data["human_metrics"], data["kinetics_human_metrics"]
 
-    def series(human_source, run_key, keys):
+    if "completion_rate" not in runs[0] or any("muscle_rsa" not in run for run in runs):
+        raise SystemExit(
+            "this analysis cache predates the completion, RSA and peak-error metrics; re-run with --refresh"
+        )
+
+    def rms(column):
+        return float(np.sqrt(finite_mean(np.square(column))))
+
+    def aggregate(source, keys, reduce=finite_mean):
+        """Each subject's (or subject pair's) mean over the channels drawn in A-C.
+
+        ``reduce=rms`` turns per-channel absolute errors into an RMSE over channels.
+        """
+        stacked = np.array([np.asarray(source[k], dtype=float) for k in keys])
+        return _finite([reduce(column) for column in stacked.T])
+
+    def per_subject(source, keys, reduce):
+        """Each subject's channel aggregate, NaN kept so seeds stay aligned by subject."""
+        stacked = np.array([np.asarray(source[k], dtype=float) for k in keys])
+        return np.array([reduce(column) for column in stacked.T], dtype=float)
+
+    def observations(run, run_key, keys, reduce=finite_mean):
+        """Dots of one policy bar, and their spreads.
+
+        One value per subject (its mean over seeds) with its SD over seeds; the
+        bar is the mean +/- SD over seeds of the subject-averaged score.
+        """
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            stacked = np.stack([per_subject(seed[run_key], keys, reduce) for seed in run["seed_runs"]])
+            mean, sd = np.nanmean(stacked, axis=0), np.nanstd(stacked, axis=0)
+            seed_means = np.nanmean(stacked, axis=1)
+        kept = np.isfinite(mean)
+        return mean[kept], SubjectSpread(np.nan_to_num(sd[kept]), float(np.mean(seed_means)), float(np.std(seed_means)))
+
+    def policy_series(values):
+        """Each policy's bar; ``values(run)`` gives its dots and their spreads (or None)."""
+        entries = []
+        for run in runs:
+            points, spread = values(run)
+            hatch = DASHED_BAR if _is_dashed(run["linestyle"]) else None
+            entries.append((run["label"], run["color"], hatch, [points], [spread]))
+        return entries
+
+    def series(human_source, run_key, keys, reduce=finite_mean):
         return [
-            ("Gait120 between-subject", HUMAN_BAR, "///", [_finite(human_source[k]) for k in keys]),
-            *[
-                (
-                    run["label"],
-                    run["color"],
-                    "\\\\" if _is_dashed(run["linestyle"]) else None,
-                    [_finite(run[run_key][k]) for k in keys],
-                )
-                for run in runs
-            ],
+            ("Gait120 between-subject", HUMAN_BAR, "///", [aggregate(human_source, keys, reduce)]),
+            *policy_series(lambda run: observations(run, run_key, keys, reduce)),
         ]
 
-    def bars(slot, labels, values, metric, seed, title=None):
-        """One D panel; the metric is named in its title rather than on a y label."""
+    def bars(slot, labels, values, metric, seed, *, section=None, human=True):
+        """One D panel; the metric is named in its title, the layer above the row's first panel."""
         ax = fig.add_subplot(slot)
-        _metric_bars(ax, labels, values, ylabel="", title="", seed=seed)
+        # Few dots (one per seed), so each is drawn large enough to read.
+        # One dot per seed is drawn large; one per subject (and subject pair) smaller.
+        _metric_bars(
+            ax,
+            labels,
+            values,
+            ylabel="",
+            title="",
+            seed=seed,
+            human=human,
+            human_points=True,
+            point_size=12.0,
+        )
         ax.tick_params(labelsize=16.5, width=0.9)
         ax.grid(False)
-        if metric == "Pearson r":
-            # At this type size the default locator thins r to 0 and 1 alone.
-            ax.yaxis.set_major_locator(mpl.ticker.MultipleLocator(0.5))
-        ax.set_title(f"{title} · {metric}" if title else metric, loc="left", fontsize=19.5, pad=3)
+        ax.set_title(metric, loc="left", fontsize=19.5, pad=3)
+        if section:
+            ax.annotate(
+                section,
+                xy=(0, 1),
+                xycoords="axes fraction",
+                xytext=(0, 30),
+                textcoords="offset points",
+                fontsize=20.5,
+                fontweight="bold",
+                ha="left",
+                va="bottom",
+            )
         return ax
 
     joint_keys = [channel for channel, *_ in joints]
-    joint_labels = [short for *_, short in joints]
     torque_keys = [channel for channel, *_ in moments]
-    torque_labels = [short for *_, short in moments]
-    # (signal, channels, values, unit): drawn below and exported to the CSV.
+    muscle_keys = [muscle for muscles in groups.values() for muscle in muscles]
+    # (signal, channels, values, unit, metric): drawn below and exported to the CSV.
     panels = {
-        "angle_r": ("Joint angles", joint_keys, series(human_joint["joint_corr"], "joint_corr", joint_keys), ""),
-        "angle_rmse": ("Joint angles", joint_keys, series(human_joint["joint_rmse"], "joint_rmse", joint_keys), "deg"),
+        "completion": (
+            "Rollout",
+            ["episodes"],
+            policy_series(lambda run: ([100 * seed["completion_rate"] for seed in run.get("seed_runs", [run])], None)),
+            "%",
+            "motion_completion_rate",
+        ),
+        "angle_r": ("Joint angles", joint_keys, series(human_joint["joint_corr"], "joint_corr", joint_keys), "", "r"),
+        "angle_rmse": (
+            "Joint angles",
+            joint_keys,
+            series(human_joint["joint_rmse"], "joint_rmse", joint_keys),
+            "deg",
+            "rmse",
+        ),
         "torque_r": (
             "Joint moments",
             torque_keys,
             series(human_kinetics["torque_corr"], "torque_corr", torque_keys),
             "",
+            "r",
         ),
-        "grf_r": ("Vertical GRF", [GRF_CHANNEL], series(human_kinetics["grf_corr"], "grf_corr", [GRF_CHANNEL]), ""),
+        "grf_r": (
+            "Vertical GRF",
+            [GRF_CHANNEL],
+            series(human_kinetics["grf_corr"], "grf_corr", [GRF_CHANNEL]),
+            "",
+            "r",
+        ),
         "torque_rmse": (
             "Joint moments",
             torque_keys,
             series(human_kinetics["torque_rmse"], "torque_rmse", torque_keys),
             data["torque_unit"],
+            "rmse",
         ),
         "grf_rmse": (
             "Vertical GRF",
             [GRF_CHANNEL],
             series(human_kinetics["grf_rmse"], "grf_rmse", [GRF_CHANNEL]),
             data["grf_unit"],
+            "rmse",
         ),
-        **{
-            f"muscle_{group}": (
-                f"Muscle {signal} vs EMG",
-                muscles,
-                series(human_joint["muscle_corr"], "muscle_corr", muscles),
-                "",
-            )
-            for group, muscles in groups.items()
-        },
+        "muscle_r": (
+            f"Muscle {signal} vs EMG",
+            muscle_keys,
+            series(human_joint["muscle_corr"], "muscle_corr", muscle_keys),
+            "",
+            "r",
+        ),
+        "muscle_rsa": (
+            f"Muscle {signal} vs EMG",
+            ["all_muscles"],
+            series(human_joint["muscle_rsa"], "muscle_rsa", ["all_muscles"]),
+            "",
+            "rsa_spearman",
+        ),
+        "muscle_peak": (
+            f"Muscle {signal} vs EMG",
+            muscle_keys,
+            # RMSE over muscles of each muscle's peak-height difference.
+            series(human_joint["muscle_peak_error"], "muscle_peak_error", muscle_keys, reduce=rms),
+            "MVC-norm.",
+            "peak_height_rmse",
+        ),
     }
-    # The bars fill the full column height, from the strips' top to the panels' base.
-    rows = slots[4].subgridspec(6, 1, hspace=0.70)
-    bars(rows[0], joint_labels, panels["angle_r"][2], "Pearson r", 0, title="Joint angles")
-    bars(rows[1], joint_labels, panels["angle_rmse"][2], "RMSE [deg]", 1, title="Joint angles")
-    combined = [(a[0], a[1], a[2], a[3] + b[3]) for a, b in zip(panels["torque_r"][2], panels["grf_r"][2], strict=True)]
-    bars(rows[2], [*torque_labels, "vGRF"], combined, "Pearson r", 2, title="Joint moments & vGRF")
-    errors = rows[3].subgridspec(1, 2, width_ratios=[len(moments), 0.95], wspace=0.45)
-    # Seven groups share this narrower panel, so its channel names run a size smaller.
-    bars(
-        errors[0], torque_labels, panels["torque_rmse"][2], f"RMSE [{data['torque_unit']}]", 3, title="Joint moments"
-    ).tick_params(axis="x", labelsize=14.5)
-    bars(errors[1], ["vGRF"], panels["grf_rmse"][2], f"RMSE [{data['grf_unit']}]", 4)
-    for offset, (group, muscles) in enumerate(groups.items()):
-        bars(
-            rows[4 + offset],
-            [names[m][1] for m in muscles],
-            panels[f"muscle_{group}"][2],
-            "Pearson r",
-            4 + offset,
-            title=f"{group.capitalize()} muscles",
-        )
 
-    # One horizontal legend along the bottom: Gait120, then the policies after
-    # the label prefix they share, then the key to the hatched bars in D.
+    def r_axis(ax):
+        # At this type size the default locator thins r to 0 and 1 alone.
+        ax.yaxis.set_major_locator(mpl.ticker.MultipleLocator(0.5))
+
+    # Rows: rollout completion with kinematics, vertical GRF, joint moments and EMG.
+    # Each bar is the mean over seeds of a seed's subject-mean score, one dot per
+    # seed; the Gait120 bar is the between-subject mean +/- SD over subject pairs.
+    # The thin first row only clears room for the section labels under the D header.
+    rows = slots[4].subgridspec(5, 1, hspace=0.62, height_ratios=[0.05, 1, 1, 1, 1])
+    grid = [rows[row].subgridspec(1, 3, wspace=0.38) for row in range(1, 5)]
+
+    ax = bars(grid[0][0], ["Episodes"], panels["completion"][2], "Completion [%]", 0, section="Rollout", human=False)
+    ax.set_ylim(90, 101)
+    ax.yaxis.set_major_locator(mpl.ticker.FixedLocator([90, 95, 100]))
+    r_axis(bars(grid[0][1], ["Angles"], panels["angle_r"][2], "Pearson r", 1, section="Kinematics"))
+    bars(grid[0][2], ["Angles"], panels["angle_rmse"][2], "RMSE [deg]", 2)
+
+    r_axis(bars(grid[1][0], ["vGRF"], panels["grf_r"][2], "Pearson r", 3, section="Vertical GRF"))
+    bars(grid[1][1], ["vGRF"], panels["grf_rmse"][2], f"RMSE [{grf_display_unit}]", 4)
+
+    r_axis(bars(grid[2][0], ["Moments"], panels["torque_r"][2], "Pearson r", 5, section="Joint moments"))
+    bars(grid[2][1], ["Moments"], panels["torque_rmse"][2], f"RMSE [{data['torque_unit']}]", 6)
+
+    r_axis(bars(grid[3][0], ["Muscles"], panels["muscle_r"][2], "Pearson r", 7, section="EMG"))
+    r_axis(bars(grid[3][1], ["Muscles"], panels["muscle_rsa"][2], "RSA", 8))
+    bars(grid[3][2], ["Muscles"], panels["muscle_peak"][2], "Peak RMSE", 9)
+
+    # Two centred legend rows along the bottom: Gait120 and the keys to the bands
+    # and hatched bars on top, then the policies after the label prefix they share.
     labels = [run["label"] for run in runs]
     prefix = labels[0].split(" (")[0] if all(" (" in label for label in labels) else ""
     if prefix and all(label.startswith(f"{prefix} (") for label in labels):
         labels = [label[len(prefix) + 2 :].rstrip(")") for label in labels]
     else:
         prefix = "Policies"
-    handles = [
-        Line2D([], [], color=HUMAN_TRACE, lw=1.8, label=_human_trace_label(data)),
-        Line2D([], [], linestyle="none", label=f"   {prefix}:"),
+    policy_handles = [
+        Line2D([], [], linestyle="none", label=f"{prefix}:"),
         *[
-            Line2D([], [], color=r["color"], lw=2.9, linestyle=_line_style(r["linestyle"]), label=label)
+            Line2D([], [], color=r["color"], lw=3.6, linestyle=_line_style(r["linestyle"]), label=label)
             for r, label in zip(runs, labels, strict=True)
         ],
-        Line2D([], [], linestyle="none", label=""),
-        Patch(facecolor=HUMAN_BAR, alpha=0.45, hatch="///", edgecolor=HUMAN_BAR, label="Gait120 between-subject"),
     ]
-    legend = fig.legend(
-        handles=handles,
-        loc="lower center",
-        bbox_to_anchor=(0.5, 0.12 / height),
-        ncol=len(handles),
-        frameon=False,
-        fontsize=18.5,
-        handlelength=2.0,
-        handletextpad=0.5,
-        columnspacing=1.4,
-        borderaxespad=0,
+    seed_counts = {len(run["seeds"]) for run in runs}
+    seed_label = f"{seed_counts.pop()} seeds" if len(seed_counts) == 1 else "seeds"
+    handles = [
+        Line2D([], [], color=HUMAN_TRACE, lw=2.2, label=HUMAN_TRACE_LABEL),
+        Patch(facecolor=INK_MUTED, alpha=0.12, lw=0, label=f"±1 SD over {seed_label}"),
+        Patch(facecolor=HUMAN_BAR, alpha=0.45, hatch="///", edgecolor=HUMAN_BAR, label="Gait120 between-subject"),
+        *(
+            [
+                Line2D(
+                    [],
+                    [],
+                    color=INK_MUTED,
+                    marker="o",
+                    markersize=8,
+                    linestyle="none",
+                    label="σ: final action std (log; line spans seeds)",  # noqa: RUF001
+                )
+            ]
+            if data.get("action_std")
+            else []
+        ),
+    ]
+    legend_style = {
+        "loc": "lower center",
+        "frameon": False,
+        "fontsize": 30,
+        "handlelength": 2.6,
+        "handletextpad": 0.6,
+        "columnspacing": 1.8,
+        "borderaxespad": 0,
+    }
+    fig.legend(handles=handles, bbox_to_anchor=(0.5, 0.98 / height), ncol=len(handles), **legend_style)
+    policies = fig.legend(
+        handles=policy_handles, bbox_to_anchor=(0.5, 0.15 / height), ncol=len(policy_handles), **legend_style
     )
-    legend.get_texts()[1].set_fontweight("bold")
+    policies.get_texts()[0].set_fontweight("bold")
 
     rows_csv = []
-    for group, keys, values_by_entity, unit in panels.values():
-        for label, _, _, values in values_by_entity:
-            for key, sample in zip(keys, values, strict=True):
+    for group, keys, values_by_entity, unit, metric in panels.values():
+        for label, _, _, values, *_ in values_by_entity:
+            for sample in values:
                 rows_csv.append(
                     {
                         "signal": group,
-                        "channel": key,
-                        "metric": "rmse" if unit else "pearson_r",
+                        "channel": "mean(" + ",".join(keys) + ")",
+                        "metric": metric,
                         "unit": unit,
                         "entity": label,
                         "n": len(sample),
@@ -1602,167 +1301,11 @@ def _render_extended_figure(data: dict, output_dir: Path, sequence_dir: Path) ->
                         "values": ";".join(f"{value:.6g}" for value in sample),
                     }
                 )
-    stem = _stem(data, "_extended")
+    stem = STEM
     output_dir.mkdir(parents=True, exist_ok=True)
     for suffix in ("png", "svg", "pdf"):
         fig.savefig(output_dir / f"{stem}.{suffix}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    with (output_dir / f"{stem}_metrics.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows_csv[0]))
-        writer.writeheader()
-        writer.writerows(rows_csv)
-    return output_dir / f"{stem}.png"
-
-
-def render(
-    data: dict,
-    output_dir: Path,
-    *,
-    anatomy_dir: Path | None = None,
-    sequence_dir: Path | None = None,
-    extended: bool = False,
-) -> Path:
-    """Draw the figure and write the PNG, SVG, PDF and metric table."""
-    mpl.rcParams.update(RC_PARAMS)
-    if extended:
-        if sequence_dir is None:
-            raise SystemExit("--extended needs --sequence_dir from render_gait120_sequence.py --extended")
-        return _render_extended_figure(data, output_dir, sequence_dir)
-    if sequence_dir is not None:
-        print(f"wrote {_render_overlay_figure(data, output_dir, sequence_dir)}")
-        return _render_sequence_figure(data, output_dir, sequence_dir)
-    joint_names = data["joint_names"]
-    torque_names = data["torque_names"]
-    grf_names = data["grf_names"]
-    muscle_names = data["muscle_names"]
-    runs = data["policies"]
-
-    fig = plt.figure(figsize=(25.0 if anatomy_dir else 19.4, 6.9))
-    outer = fig.add_gridspec(
-        1,
-        3 if anatomy_dir else 2,
-        width_ratios=[0.95, 1.74, 1.0] if anatomy_dir else [1.74, 1.0],
-        wspace=0.15 if anatomy_dir else 0.10,
-        left=0.015 if anatomy_dir else 0.040,
-        right=0.990,
-        top=0.872,
-        bottom=0.092,
-    )
-    if anatomy_dir:
-        _anatomy_legend(fig, outer[0], anatomy_dir)
-    # Twelve columns: the 3-panel angle row spans four each, the 4-panel kinetic
-    # and EMG rows span three each.
-    left = outer[-2].subgridspec(3, 12, hspace=0.38, wspace=1.28)
-    right = outer[-1].subgridspec(3, 4, hspace=0.42, wspace=0.70)
-
-    def traces(key: str, index: int) -> list[tuple]:
-        return [(run[key][index], run["color"], _line_style(run["linestyle"])) for run in runs]
-
-    # Row 0: joint angles.
-    for position, (channel, title, _, _) in enumerate(JOINTS):
-        index = joint_names.index(channel)
-        _waveform(
-            fig.add_subplot(left[0, 4 * position : 4 * position + 4]),
-            data["human_joint"][:, index],
-            traces("avg_joint", index),
-            title=title,
-            ylabel="Angle [deg]" if position == 0 else "",
-        )
-
-    # Row 1: joint moments, then the vertical GRF.
-    for position, (channel, _, title, _) in enumerate(JOINTS):
-        index = torque_names.index(channel)
-        _waveform(
-            fig.add_subplot(left[1, 3 * position : 3 * position + 3]),
-            data["human_torque"][:, index],
-            traces("avg_torque", index),
-            title=title,
-            ylabel=f"Moment [{data['torque_unit']}]" if position == 0 else "",
-        )
-    grf_index = grf_names.index(GRF_CHANNEL)
-    _waveform(
-        fig.add_subplot(left[1, 9:12]),
-        data["human_grf"][:, grf_index],
-        traces("avg_grf", grf_index),
-        title="Vertical GRF",
-        ylabel=f"Force [{data['grf_unit']}]",
-    )
-
-    # Row 2: muscle activation against normalized EMG.
-    for position, (muscle, title, _) in enumerate(MUSCLES):
-        index = muscle_names.index(muscle)
-        _waveform(
-            fig.add_subplot(left[2, 3 * position : 3 * position + 3]),
-            data["human_muscle"][:, index],
-            traces("avg_muscle", index),
-            title=title,
-            ylabel=f"{data.get('muscle_signal', 'activation').capitalize()} [norm.]" if position == 0 else "",
-            xlabel=XLABEL,
-        )
-
-    rows_csv: list[dict] = []
-    for seed, (slot_corr, slot_rmse, group, labels, keys, human_source, run_keys, ylabels) in enumerate(
-        _bar_groups(data)
-    ):
-        for column, slot in enumerate((slot_corr, slot_rmse)):
-            if slot is None:
-                continue
-            series = [("Gait120 between-subject", HUMAN_BAR, "///", [_finite(human_source[column][k]) for k in keys])]
-            for run in runs:
-                # A dashed policy keeps its secondary encoding in the bars too.
-                hatch = "\\\\" if _is_dashed(run["linestyle"]) else None
-                series.append((run["label"], run["color"], hatch, [_finite(run[run_keys[column]][k]) for k in keys]))
-            _metric_bars(
-                fig.add_subplot(right[slot]),
-                labels,
-                series,
-                ylabel=ylabels[column],
-                title=group if column == 0 else None,
-                seed=seed * 2 + column,
-            )
-            for label, _, _, values in series:
-                for key, sample in zip(keys, values, strict=True):
-                    rows_csv.append(
-                        {
-                            "signal": group,
-                            "channel": key,
-                            "metric": "pearson_r" if column == 0 else "rmse",
-                            "unit": "" if column == 0 else ylabels[column].split("[")[-1].rstrip("]"),
-                            "entity": label,
-                            "n": len(sample),
-                            "mean": float(np.mean(sample)) if len(sample) else float("nan"),
-                            "sd": float(np.std(sample)) if len(sample) else float("nan"),
-                            "values": ";".join(f"{value:.6g}" for value in sample),
-                        }
-                    )
-
-    handles = [
-        Line2D([], [], color=HUMAN_TRACE, linewidth=1.2, label=_human_trace_label(data)),
-        *[
-            Line2D(
-                [], [], color=run["color"], linewidth=1.8, linestyle=_line_style(run["linestyle"]), label=run["label"]
-            )
-            for run in runs
-        ],
-        Patch(facecolor=HUMAN_BAR, alpha=0.45, hatch="///", edgecolor=HUMAN_BAR, label="Gait120 between-subject"),
-    ]
-    fig.legend(
-        handles=handles,
-        loc="upper center",
-        bbox_to_anchor=(0.5, 0.995),
-        ncol=len(handles),
-        frameon=False,
-        fontsize=LEGEND_SIZE,
-        handlelength=1.8,
-        columnspacing=1.4,
-    )
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    stem = _stem(data)
-    for suffix in ("png", "svg", "pdf"):
-        fig.savefig(output_dir / f"{stem}.{suffix}", dpi=300, bbox_inches="tight")
-    plt.close(fig)
-
     with (output_dir / f"{stem}_metrics.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows_csv[0]))
         writer.writeheader()
@@ -1785,99 +1328,69 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--motion_group", default="GAIT120_TESTING", help="Trial-5 motion set naming each rollout.")
     parser.add_argument("--output_dir", required=True, type=Path, help="Directory for the figure and metric table.")
     parser.add_argument(
-        "--anatomy_dir",
+        "--sequence_dir",
+        required=True,
         type=Path,
-        help="Add the graphical legend rendered by figures/render_gait120_anatomy.py.",
-    )
-    parser.add_argument(
-        "--sequence_dir", type=Path, help="Use the phase-aligned lateral gait layout from render_gait120_sequence.py."
-    )
-    parser.add_argument(
-        "--extended",
-        action="store_true",
-        help="With --sequence_dir from render_gait120_sequence.py --extended: every right-leg "
-        "joint angle and all eleven EMG muscles (writes gait120_comparison_extended.*).",
+        help="Pose strips rendered by render_gait120_sequence.py from this figure's analysis cache.",
     )
     parser.add_argument(
         "--cache",
         type=Path,
         default=None,
-        help="Analysis cache path (default: <output_dir>/gait120_comparison_cache.pkl).",
+        help=f"Analysis cache path (default: <output_dir>/{STEM}_cache.pkl).",
     )
     parser.add_argument(
-        "--muscle_signal",
-        choices=["excitation", "activation"],
-        default="excitation",
-        help="Policy muscle signal drawn and correlated against EMG (default: excitation).",
-    )
-    parser.add_argument(
-        "--kinetics_window",
-        choices=["left_heel_strike", "right_stride"],
-        default="left_heel_strike",
-        help="Kinetics cycle (default: 1.00 s from left heel strike, fully covered by the rollouts).",
-    )
-    parser.add_argument(
-        "--metric_scope",
-        choices=["subject", "population"],
-        default="subject",
-        help="Agreement bars: subject-matched profiles (default), or each policy's population profile scored "
-        "against every subject (writes *_population.*). Reuses the same cache.",
-    )
-    parser.add_argument(
-        "--kinematics_source",
-        choices=["opensim-ik", "mfb-retargeted"],
-        default="opensim-ik",
-        help="Human joint-angle ground truth: Gait120 OpenSim IK (default), or the MyoFullBody-retargeted "
-        "reference the policies tracked (writes *_mfb_retargeted.*).",
+        "--action_std_csv",
+        type=Path,
+        help="Optional CSV from figures/extract_action_std.py: marks each policy's final action std beside "
+        "every muscle panel (mean over its seeds' checkpoints, line spanning their range).",
     )
     parser.add_argument("--refresh", action="store_true", help="Re-run the analysis even if the cache exists.")
     return parser
 
 
+def _load_cache(cache: Path) -> dict:
+    # Written by this script only; delete it or pass --refresh to rebuild.
+    data = pickle.loads(cache.read_bytes())
+    for option, expected in ANALYSIS.items():
+        if data.get(option) != expected:
+            raise SystemExit(
+                f"the analysis cache {cache} has {option}={data.get(option)!r}, but this figure needs "
+                f"{expected!r}.\nRe-run with --refresh, or pass a different --cache."
+            )
+    return data
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    # The extended analysis holds more channels, so it is cached on its own.
-    variant = ("_extended" if args.extended else "") + (
-        "_mfb_retargeted" if args.kinematics_source == "mfb-retargeted" else ""
-    )
-    cache = args.cache or args.output_dir / f"{STEM}{variant}_cache.pkl"
+    cache = args.cache or args.output_dir / f"{STEM}_cache.pkl"
 
     if cache.exists() and not args.refresh:
         print(f"reusing cached analysis: {cache}")
-        # Written by this script only; delete it or pass --refresh to rebuild.
-        data = pickle.loads(cache.read_bytes())
-        # Caches written before these options existed hold their old behaviour.
-        for option, legacy, requested in (
-            ("muscle_signal", "activation", args.muscle_signal),
-            ("kinetics_window", "left_heel_strike", args.kinetics_window),
-            ("extended_channels", False, args.extended),
-            ("kinematics_source", "opensim-ik", args.kinematics_source),
-        ):
-            cached = data.get(option, legacy)
-            if cached != requested:
-                raise SystemExit(
-                    f"the cached analysis uses {option}={cached}, but --{option} is {requested}.\n"
-                    "Re-run with --refresh, or pass a different --cache."
-                )
+        data = _load_cache(cache)
     else:
         data = extract(
             dataset_dir=args.dataset_dir,
             kinetics_reference_dir=args.kinetics_reference_dir,
             policy_config_file=args.policy_config_file,
             motion_group=args.motion_group,
-            work_dir=args.output_dir / f"analysis{variant.replace('_', '-')}",
-            muscle_signal=args.muscle_signal,
-            kinetics_window=args.kinetics_window,
-            extended_channels=args.extended,
-            kinematics_source=args.kinematics_source,
+            work_dir=args.output_dir / "analysis",
         )
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_bytes(pickle.dumps(data))
         print(f"cached analysis: {cache}")
 
+    if not (args.sequence_dir / "sequence.json").is_file():
+        raise SystemExit(
+            f"no pose sequence in {args.sequence_dir}. Render it from the analysis cache, then re-run this command:\n"
+            f"  python figures/render_gait120_sequence.py --blender /path/to/blender --rollout <one rollout .npz> "
+            f"--analysis_cache {cache} --kinetics_reference_dir {args.kinetics_reference_dir} "
+            f"--output_dir {args.sequence_dir}"
+        )
     apply_policy_style(data, args.policy_config_file)
-    if args.metric_scope == "population":
-        population_scope(data)
+    average_seeds(data)
+    if args.action_std_csv:
+        data["action_std"] = load_action_std(args.action_std_csv, data["policies"])
 
     subjects = data["subjects"]
     print(f"retained subjects ({len(subjects)}): {', '.join(f'S{s:03d}' for s in subjects)}")
@@ -1886,9 +1399,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"  {run['id']:<16} {run['label']:<28} "
             f"kinetics cycles {run['n_kinetics_cycles']}, omissions {run['n_kinetics_omissions']}"
         )
-    print(
-        f"wrote {render(data, args.output_dir, anatomy_dir=args.anatomy_dir, sequence_dir=args.sequence_dir, extended=args.extended)}"
-    )
+    mpl.rcParams.update(RC_PARAMS)
+    print(f"wrote {render_figure(data, args.output_dir, args.sequence_dir)}")
     return 0
 
 

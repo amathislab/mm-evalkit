@@ -172,116 +172,122 @@ Gait120 kinetics writes `kinetics_profiles.svg`, `kinetics_metrics.svg`,
 Each dataset command documents its complete configuration through `--help`.
 Input archives are validated before analysis starts.
 
-## Comparison figure
+## Gait120 comparison figure
 
-`figures/plot_gait120_comparison.py` draws one Gait120 figure covering all three
-physiological levels for any number of policies: right-limb joint angles, the
-matching joint moments and vertical GRF, muscle activation against normalized
-EMG, and subject-matched Pearson *r* and RMSE for each layer.
+`figures/` reproduces one figure: the Gait120 physiological comparison of
+MyoFullBody policies across all three levels, right leg only (Gait120 records
+EMG on the right side).
 
-The script imports `mm_evalkit` from an installed package, or from `src/` when
-run inside a checkout. It needs the runtime dependencies either way, so install
-the package first if the import fails:
+- **a** every right-leg joint angle against the MyoFullBody-retargeted Gait120
+  reference;
+- **b** the matching joint moments and the vertical GRF against Gait120 inverse
+  dynamics and force plates;
+- **c** policy muscle excitation against MVC-normalized EMG for all eleven
+  Gait120 muscles;
+- **d** rollout completion and subject-matched agreement: Pearson *r* and RMSE
+  per layer, muscle RSA, and muscle peak-height RMSE, next to the Gait120
+  between-subject reference.
+
+Each waveform column sits under phase-aligned lateral poses of one rollout,
+rendered with Blender.
+
+| File | Role |
+|---|---|
+| `figures/plot_gait120_comparison.py` | Runs the analysis, caches it, and draws the figure |
+| `figures/render_gait120_sequence.py` | Renders the pose strips above the waveform columns |
+| `figures/policies.gait120_ppo_init_std.yaml` | Policies of the manuscript figure, and the template for new ones |
+| `figures/extract_action_std.py` | Optional: final learned action std per policy and muscle |
+| `figures/align_rollout.py` | Only for rollouts whose reference trajectory is unaligned (see below) |
+
+The scripts import `mm_evalkit` from an installed package, or from `src/` when
+run inside a checkout. Install the runtime dependencies first
+(`python -m pip install -e .`). `--dataset_dir` and `--kinetics_reference_dir`
+are the two archives from [Gait120 inputs](#gait120-inputs).
+
+### Reproduce the figure
 
 ```bash
-python -m pip install -e .
-```
+G=/path/to/Gait120
+K=/path/to/gait120-kinetics
+OUT=results/gait120-comparison
 
-Point `--dataset_dir` and `--kinetics_reference_dir` at the two archives from
-[Gait120 inputs](#gait120-inputs). `figures/policies.example.yaml` is a
-template: copy it and edit each `trajectory_data_path` to your own rollouts,
-since the paths it ships with are placeholders.
-
-```bash
+# 1. Analysis. The first run takes several minutes, writes
+#    $OUT/gait120_comparison_cache.pkl and stops, because the poses are missing.
 python figures/plot_gait120_comparison.py \
-  --dataset_dir /path/to/Gait120 \
-  --kinetics_reference_dir /path/to/gait120-kinetics \
-  --policy_config_file figures/policies.example.yaml \
-  --output_dir results/figure
-```
+  --dataset_dir $G --kinetics_reference_dir $K \
+  --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
+  --output_dir $OUT --sequence_dir $OUT/sequence
 
-It writes `gait120_comparison.{png,svg,pdf}` and `gait120_comparison_metrics.csv`,
-which carries every plotted mean, SD and per-subject value. The analysis stage
-takes several minutes, so its result is cached beside the output; pass
-`--refresh` after changing the policies or the data.
-
-Human data is drawn as one grey trace per retained subject rather than a mean
-with a spread band, and policy profiles are drawn without a band. Colours and
-line styles come from the policy YAML, so restyling means editing that file
-rather than the script. `figures/policies.example.yaml` documents the palette
-choice, including why the green entry also carries a dashed line style.
-
-### Anatomical legend
-
-Render MyoFullBody's right-leg bone meshes and muscle paths with Blender:
-
-```bash
-python figures/render_gait120_anatomy.py \
-  --blender /path/to/blender \
-  --output_dir assets/gait120_anatomy
-```
-
-Add `--anatomy_dir assets/gait120_anatomy` to the comparison command above to
-include anterior and posterior views highlighting VL, BF long head, TA and GM,
-plus a sagittal view marking hip, knee and ankle rotation. Muscle-path thickness
-and rotation arcs are illustrative. The renderer also saves an editable
-`gait120_anatomy.blend` scene. An existing analysis cache can be reused with
-`--cache /path/to/gait120_comparison_cache.pkl` when only the layout changes.
-
-For a lateral gait sequence aligned to the waveform axes, render poses from
-one stride of a rollout episode. Run the comparison command once first: its
-analysis cache supplies the human averages drawn on the poses.
-
-```bash
+# 2. Poses: one right stride of one rollout episode, with Gait120 mean GRF and
+#    EMG drawn on them. Run with a Python that has mujoco and musclemimic_models
+#    (the MuscleMimic training environment); Blender 4.5 renders the images.
 python figures/render_gait120_sequence.py \
   --blender /path/to/blender \
-  --rollout /path/to/episodes.npz \
+  --rollout trajectory_data/mm-kinesis-ppo-init-std-grid/std0p1/seed101/rollout2/myofullbody_episodes_mujoco_GAIT120_TESTING.npz \
   --episode 1 \
-  --analysis_cache results/figure/gait120_comparison_cache.pkl \
-  --kinetics_reference_dir /path/to/gait120-kinetics \
-  --output_dir assets/gait120_sequence
+  --analysis_cache $OUT/gait120_comparison_cache.pkl \
+  --kinetics_reference_dir $K \
+  --output_dir $OUT/sequence
+
+# 3. Figure, reusing the cached analysis. --action_std_csv is optional.
+python figures/plot_gait120_comparison.py \
+  --dataset_dir $G --kinetics_reference_dir $K \
+  --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
+  --output_dir $OUT --sequence_dir $OUT/sequence \
+  --action_std_csv $OUT/action_std.csv
 ```
 
-Use `--sequence_dir assets/gait120_sequence` on the comparison command for the
-wide layout: three columns for angles, kinetics and muscle activity, plus a
-fourth column of agreement metrics. Each waveform column starts with a pose
-strip whose hips sit exactly on the phase ticks, and a stance/swing bar. The
-angle and muscle columns show one right stride; the kinetics column shows its
-own window (below). The poses are one policy rollout, but the overlays are
-Gait120 subject averages: kinetics poses carry the mean vertical GRF as an
-arrow, muscle paths are coloured by mean EMG scaled to each muscle's peak, and
-stance bars mark where mean vertical GRF exceeds 0.05 BW. The same render also
-feeds `gait120_overlays.*`, which sets each policy's mean GRF and muscle signal
-against the Gait120 mean on the same poses. Poses illustrate one recorded
-policy rollout, rather than a population mean. Root translation is removed, and
-highlighted muscle paths are projected onto the lateral plane so that medial
-paths remain visible.
+Step 3 writes `gait120_comparison.{png,svg,pdf}` and
+`gait120_comparison_metrics.csv`, which holds every bar of panel d with its
+per-subject values. Colours, labels and line styles are re-read from the policy
+YAML on every run. Pass `--refresh` after changing the rollouts or the data.
 
-The comparison figure draws policy muscle **excitation** by default:
-`clip(muscle_commands, 0, 1)`, the control MuJoCo integrates into activation.
-Pass `--muscle_signal activation` for the exported `muscle_activations`. The
-muscle Pearson r follows the same choice, and a cached analysis is refused if
-it was built with the other signal. The analysis CLI takes the same
-`--muscle_signal` flag and defaults to excitation, as does `FullBodyAnalysis`.
-Excitation requires exported `episode_N_muscle_commands`; archives that contain
-only activation must explicitly select `--muscle_signal activation` or
-`FullBodyAnalysis(..., muscle_signal="activation")` to retain the earlier analysis.
+**Optional action std.** `--action_std_csv` adds a narrow log-scale strip beside
+every muscle panel, with one dot per policy at its final learned action std for
+that muscle (mean over the group's seeds, with a line spanning them). Without the
+flag the figure is otherwise identical. The CSV is read from each rollout's
+training checkpoint (`checkpoint_path` in the archive), which needs
+`orbax-checkpoint` and JAX, so run it from the training environment:
 
-Moments and vertical GRF use the fixed 1.00 s window from left heel strike by
-default, which every rollout covers completely; it sits about half a cycle out
-of phase with angles and EMG, so column B is labelled in seconds.
-`--kinetics_window right_stride` uses the force-plate right stride instead
-(each Gait120 `Step01_Step02` trial spans two right strides, and only the
-second right stance lands on a plate). That shares the other columns' phase,
-but rollouts stop a few frames before their trial ends, so a stride covered for
-at least 90 % from heel strike is kept with its last ~7 % undefined.
+```bash
+/path/to/training/.venv/bin/python figures/extract_action_std.py \
+  --policy_config_file figures/policies.gait120_ppo_init_std.yaml \
+  --output $OUT/action_std.csv
+```
 
-### Aligning a rollout first
+### Run it on new policies
 
-Compared rollouts must share one ordered motion group. Some exports carry an
-unaligned `episode_N_traj_qpos`, the reference trajectory the policy tracks, in
-which the coupled MyoFullBody knee's dependent degrees of freedom have not been
-recomputed. Copy an aligned reference into such an archive with:
+Copy `figures/policies.gait120_ppo_init_std.yaml` and list the new rollouts:
+
+```yaml
+policies:
+  - id: my-policy-seed101          # -seed<N> or -seed<N>-r<M> suffixes are pooled
+    label: "My policy (seed 101)"  # a trailing "(seed ...)" tag is dropped from the legend
+    trajectory_data_path: trajectory_data/my-policy/seed101/myofullbody_episodes_mujoco_GAIT120_TESTING.npz
+    color: "#2a78d6"
+    linestyle: "-"                 # a dashed policy also gets dashed-outline bars
+```
+
+Policies whose ids differ only by the seed suffix become one trace: profiles
+are averaged over seeds with a ±1 SD band, and each bar is the mean ± SD over
+seeds, with one dot per subject (whisker: its SD over seeds). Seeds of one
+group must share colour, line style and label. A policy without a seed suffix
+is drawn on its own. Then run the three steps above with a new `--output_dir`.
+
+Each rollout must be a MuscleMimic export of the `GAIT120_TESTING` motion group
+(`fullbody.eval --use_mujoco --export_trajectory --export_kinetics`), with
+muscle commands, touch observations and embedded kinetics. All compared
+rollouts must contain the same ordered motions with identical reference
+trajectories; the analysis checks this before it starts. The poses and their
+overlays depend only on the rollout used for the poses and on the retained
+Gait120 subjects. A new comparison that retains the same subjects (see the
+`retained subjects` line the script prints) can therefore reuse an existing
+`--sequence_dir`.
+
+Some exports carry an unaligned `episode_N_traj_qpos`, the reference
+trajectory the policy tracks, in which the coupled knee's dependent degrees of
+freedom have not been recomputed. Such an archive fails the
+identical-reference check. Copy an aligned reference into it first:
 
 ```bash
 python figures/align_rollout.py \
@@ -290,33 +296,32 @@ python figures/align_rollout.py \
   --output rollouts/new_policy_aligned.npz
 ```
 
-Only `traj_qpos` is rewritten, and only after both archives are checked to agree
-on episode count, joint names, motion names, and the trajectory each episode
-refers to. Pass `--verify-against` a second aligned archive to confirm the
-reference is policy-independent before it is copied.
+Only `traj_qpos` is rewritten, and only after both archives are checked to
+agree on episode count, joint names, motion names, and the trajectory each
+episode refers to.
 
-Alignment changes only analyses that read the retargeted reference, namely
-`--kinematics_source mfb-retargeted` and the synchronized renderers. The default
-`opensim-ik` comparison takes its ground truth from the human dataset and is
-unaffected.
+### Analysis choices
 
-### Reading the figure
+The figure has one fixed analysis recipe, recorded in the cache. A cache built
+any other way is refused.
 
-Two properties of the Gait120 inputs belong in any caption:
-
-- **Cohort.** Supplying `--kinetics_reference_dir` restricts every layer to the
-  subjects that have an inverse-dynamics trial, because one cohort is shared
-  across layers. Kinematics and EMG alone are available for more subjects, so a
-  kinematics-only run reports a larger *n* than this figure.
-- **Phase reference.** Joint-angle and EMG cycles run right-heel-strike to
-  right-heel-strike, while the moment and GRF references are cut as a fixed
-  1.00 s window from *left* heel strike. The kinetics row therefore sits roughly
-  half a cycle out of phase with the other two and is not a stride-normalized
-  cycle. Metrics are unaffected, since human and policy data share one phase
-  convention within each layer.
-
-Muscle activity is scored by correlation only: normalized EMG and simulated
-activation share no common scale.
+- **Cohort.** Every layer uses one subject cohort: the Gait120 Trial05 subjects
+  with an inverse-dynamics trial that every policy covers. The PPO init-std
+  figure retains 15 subjects.
+- **Stride clock.** Every simulated signal (angles, moments, GRF and
+  excitation) is cut on the same simulated right stride: the touch-sensor
+  stride that overlaps the trial's Gait120 force-plate right stride. That
+  stride is resampled to 0–100 % against the matching human stride. A stride
+  must be fully covered by state and kinetics samples, so episodes that end
+  early, or whose stride is not covered, are left out and counted.
+- **Kinematic reference.** Joint angles are compared with the
+  MyoFullBody-retargeted Gait120 motion that the policies tracked, cut on the
+  same force-plate stride, rather than with OpenSim IK.
+- **Muscle signal.** Policy muscle traces are excitation,
+  `clip(muscle_commands, 0, 1)`. Excitation and normalized EMG share no
+  common scale, so muscles are scored by correlation and RSA. The peak-height
+  RMSE compares MVC-normalized EMG peaks with excitation peaks over the phases
+  both cover.
 
 ## Synchronized visualization
 

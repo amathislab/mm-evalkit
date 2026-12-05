@@ -37,6 +37,7 @@ class FullBodyAnalysis:
         kinetics_window: str = "left_heel_strike",
         extended_channels: bool = False,
         motion_list_Gait120: str | None = None,
+        shared_simulated_stride: bool = False,
     ) -> None:
         """Validate every configured input, then load rollout and human data.
 
@@ -60,6 +61,7 @@ class FullBodyAnalysis:
             muscle_signal=muscle_signal,
             kinetics_window=kinetics_window,
             extended_channels=extended_channels,
+            shared_simulated_stride=shared_simulated_stride,
         )
         self.state: GaitAnalysis = load_gait_analysis(self.config)
 

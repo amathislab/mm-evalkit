@@ -45,6 +45,7 @@ class FullBodyConfig:
     muscle_signal: MuscleSignal = DEFAULT_MUSCLE_SIGNAL
     kinetics_window: KineticsWindow = "left_heel_strike"
     extended_channels: bool = False
+    shared_simulated_stride: bool = False
 
     @classmethod
     def from_arguments(
@@ -62,6 +63,7 @@ class FullBodyConfig:
         muscle_signal: str = DEFAULT_MUSCLE_SIGNAL,
         kinetics_window: str = "left_heel_strike",
         extended_channels: bool = False,
+        shared_simulated_stride: bool = False,
     ) -> FullBodyConfig:
         """Validate public API arguments before any rollout is opened."""
         if dataset_name not in {"Gait120", "Wang"}:
@@ -90,6 +92,10 @@ class FullBodyConfig:
             raise ValueError(
                 "mfb-retargeted kinematic ground truth is only defined for subject-based Gait120 analyses."
             )
+        if shared_simulated_stride and (
+            kinetics_window != "right_stride" or kinematics_source != "mfb-retargeted" or kinetics_reference_dir is None
+        ):
+            raise ValueError("Shared stride alignment requires right_stride kinetics and mfb-retargeted angles.")
 
         selected_motion_set: str | None = None
         if dataset_name == "Gait120":
@@ -130,6 +136,7 @@ class FullBodyConfig:
             muscle_signal=muscle_signal,
             kinetics_window=kinetics_window,
             extended_channels=extended_channels,
+            shared_simulated_stride=shared_simulated_stride,
         )
 
     def load_policies(self) -> list[PolicySpec]:

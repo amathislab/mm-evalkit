@@ -1,25 +1,26 @@
-"""Blender lateral gait poses from an actual exported MyoFullBody rollout.
+"""Blender lateral gait poses for the pose strips of ``plot_gait120_comparison.py``.
 
-Three strips are rendered, one per column of ``plot_gait120_comparison.py``:
+Four strips are rendered over one right stride of one exported MyoFullBody
+rollout episode, at 0, 20, ..., 100 % of the stride:
 
-* ``joints`` -- bones with hip, knee, ankle, subtalar and MTP landmarks over
-  one right stride;
-* ``kinetics`` -- bones with the mean vertical GRF as an arrow, over the
-  analysis cache's kinetics window (by default 1.00 s from left heel strike;
-  the same right stride with ``right_stride``);
-* ``muscles`` -- bones with VL, BF, TA and GM paths coloured by mean muscle
-  signal over the right stride.
+* ``joints`` -- bones with hip, knee, ankle, subtalar and MTP landmarks;
+* ``kinetics_gait120`` -- bones with the Gait120 mean vertical GRF as an arrow;
+* ``muscles-thigh_gait120`` and ``muscles-shank_gait120`` -- bones with the
+  muscle paths of each ``MUSCLE_GROUPS`` entry coloured by Gait120 mean
+  MVC-normalized EMG on a 0--1 scale.
 
-Poses are one policy rollout, because there is no human skeleton to render.
-The overlays are averaged profiles read from the figure's analysis cache
-(``--analysis_cache``): kinetics and muscle strips are rendered once per
-overlay set, the Gait120 subject average and each policy (see ``overlays``).
-Stance bars mark where mean Gait120 vertical GRF exceeds 0.05 BW: over the
-kinetics window for the kinetics strip, and over the force-plate right stride
-of the cohort's references for the stride strips. Root translation is
-removed for an in-place sequence; articulated joint positions are preserved.
-The manifest records each pose's hip projection, so the figure can place every
-pose exactly on its phase tick.
+The stride is the simulated right stride matched to the episode's Gait120
+force-plate stride, the clock of the comparison figure's analysis. Poses are
+one policy rollout, because there is no human skeleton to render; the overlays
+are Gait120 averages read from the figure's analysis cache (``--analysis_cache``),
+so one rendering serves any set of compared policies. Stance bars mark where
+mean Gait120 vertical GRF exceeds 0.05 BW. Root translation is removed for an
+in-place sequence; articulated joint positions are preserved. The manifest
+records each pose's hip projection, so the figure can place every pose exactly
+on its phase tick.
+
+Needs ``mujoco`` and ``musclemimic_models`` (the MuscleMimic training
+environment) for the poses, and Blender (``--blender``) for the rendering.
 """
 
 from __future__ import annotations
@@ -35,9 +36,8 @@ import sys
 from pathlib import Path
 
 PHASES = [0, 20, 40, 60, 80, 100]
-HIGHLIGHTS = ["vaslat_r", "bflh_r", "tibant_r", "gasmed_r"]
-# ``--extended`` exports every Gait120 EMG muscle and renders one muscle strip
-# per group, so each strip shows a readable handful of paths.
+# Every Gait120 EMG muscle, one muscle strip per group, so each strip shows a
+# readable handful of paths.
 MUSCLE_GROUPS = {
     "thigh": ["vaslat_r", "vasmed_r", "recfem_r", "bflh_r", "semiten_r"],
     "shank": ["tibant_r", "gasmed_r", "gaslat_r", "soleus_r", "perlong_r", "perbrev_r"],
@@ -51,6 +51,7 @@ JOINT_RADIUS = {
     "subtalar_angle_r": 0.012,
     "mtp_angle_r": 0.012,
 }
+HIGHLIGHTS = [name for group in MUSCLE_GROUPS.values() for name in group]
 FOOT_BODIES = {"calcn_r", "toes_r"}
 # Where each label points, as a fraction of the path from origin to insertion:
 # the muscle belly rather than a tendon.
@@ -103,16 +104,13 @@ def _stance(grf, *, cyclic: bool) -> list:
     return [bool(c) if g <= last + 1e-9 else None for c, g in zip(contact, grid, strict=True)]
 
 
-def _overlay(grf, muscle, muscle_names, *, label, colour_label, peak_scaled, cyclic, highlights=HIGHLIGHTS) -> dict:
+def _overlay(grf, muscle, muscle_names, *, label, colour_label, cyclic) -> dict:
     """GRF, muscle colour and stance of one averaged profile, at each pose phase."""
     import numpy as np
 
     phase = np.linspace(0, 100, 100)
     phase_grf, grf_values, _ = _grf_profile(grf, cyclic=cyclic)
-    colour = {}
-    for name in highlights:
-        profile = muscle[muscle_names.index(name)]
-        colour[name] = profile / np.nanmax(profile) if peak_scaled else profile
+    colour = {name: muscle[muscle_names.index(name)] for name in HIGHLIGHTS}
     return {
         "label": label,
         "colour_label": colour_label,
@@ -141,105 +139,78 @@ def cycle_stance(data: dict, reference_dir: Path) -> list:
     return _stance(np.nanmean(strides, axis=0), cyclic=True)
 
 
-def overlays(data: dict, highlights=HIGHLIGHTS) -> dict:
-    """Every overlay set the figures draw on the poses, keyed by render name.
-
-    ``gait120`` is the main figure's: subject-averaged GRF, and EMG scaled to
-    each muscle's peak so colour shows timing. The ``compare_*`` sets feed the
-    human-versus-policy figure and share one absolute 0-1 scale (MVC-normalized
-    EMG and excitation, as on the waveform axes), because a near-silent policy
-    muscle scaled to its own peak would turn noise into full colour.
-    """
+def overlays(data: dict) -> dict:
+    """The Gait120 overlay drawn on the poses: mean vertical GRF and mean MVC-normalized EMG."""
     import numpy as np
 
-    cyclic = data.get("kinetics_window", "left_heel_strike") == "right_stride"
     right = data["grf_names"].index("right")
-    names = data["muscle_names"]
-    signal = data.get("muscle_signal", "activation")
     human_grf = np.nanmean(data["human_grf"][:, right], axis=0)
     human_emg = np.nanmean(data["human_muscle"], axis=0)
-    sets = {
+    return {
         "gait120": _overlay(
             human_grf,
             human_emg,
-            names,
-            label=f"Gait120 mean (n = {len(data['subjects'])})",
-            colour_label="Mean EMG (of peak)",
-            peak_scaled=True,
-            cyclic=cyclic,
-            highlights=highlights,
-        ),
-        "compare_gait120": _overlay(
-            human_grf,
-            human_emg,
-            names,
+            data["muscle_names"],
             label=f"Gait120 mean (n = {len(data['subjects'])})",
             colour_label="MVC-norm. EMG",
-            peak_scaled=False,
-            cyclic=cyclic,
-            highlights=highlights,
-        ),
-    }
-    for run in data["policies"]:
-        sets[f"compare_{run['id']}"] = _overlay(
-            run["avg_grf"][right],
-            run["avg_muscle"],
-            names,
-            label=run["label"],
-            colour_label=signal.capitalize(),
-            peak_scaled=False,
-            cyclic=cyclic,
-            highlights=highlights,
+            cyclic=True,
         )
-    return sets
+    }
 
 
-def export_sequence(
-    rollout: Path, output: Path, episode: int, analysis_cache: Path, reference_dir: Path, *, extended: bool = False
-) -> Path:
+def export_sequence(rollout: Path, output: Path, episode: int, analysis_cache: Path, reference_dir: Path) -> Path:
     import mujoco
     import numpy as np
     from musclemimic_models import get_xml_path
 
     from mm_evalkit.datasets.gait120_kinetics import load_gait120_kinetics_trial
     from mm_evalkit.workflows.gait.constants import MOTION_SETS
-    from mm_evalkit.workflows.gait.cycles import extract_valid_strides_flexible, get_feet_contacts
-    from mm_evalkit.workflows.gait.kinetics_data import _rollout_reference
+    from mm_evalkit.workflows.gait.kinetics_data import _rollout_reference, match_rollout_right_stride
 
     analysis = load_analysis(analysis_cache)
-    highlights = [name for group in MUSCLE_GROUPS.values() for name in group] if extended else HIGHLIGHTS
-    window_kind = analysis.get("kinetics_window", "left_heel_strike")
+    if not analysis.get("shared_simulated_stride") or analysis.get("kinetics_window") != "right_stride":
+        raise SystemExit(f"{analysis_cache} is not an analysis cache of the current plot_gait120_comparison.py")
+    phases = PHASES
 
-    model = mujoco.MjModel.from_xml_path(str(get_xml_path("myofullbody")))
+    exported_model = rollout.with_suffix(".mjb")
+    if exported_model.is_file():
+        try:
+            model = mujoco.MjModel.from_binary_path(str(exported_model))
+        except ValueError as exc:
+            raise ValueError("Render shared-stride poses with the MuJoCo version used for the rollout.") from exc
+    else:
+        model = mujoco.MjModel.from_xml_path(str(get_xml_path("myofullbody")))
     data = mujoco.MjData(model)
     with np.load(rollout, allow_pickle=True) as archive:
         prefix = f"episode_{episode}"
         qpos = archive[f"{prefix}_joint_positions"]
         names = archive["joint_names"].tolist()
-        contacts = get_feet_contacts(archive[f"{prefix}_touch_observations"], threshold=0.05)
-        strides = extract_valid_strides_flexible(contacts, side="right", expected_n=2)
-        if not strides:
-            raise ValueError("The selected episode has no retained right-leg stride.")
-        start, end = int(strides[0].start), int(strides[0].end)
-        cycle_frames = np.rint(start + (end - start) * np.asarray(PHASES) / 100).astype(int)
-        motion = str(archive["motion_names"][int(archive[f"{prefix}_traj_id"])])
+        trajectory_id = int(archive[f"{prefix}_traj_id"])
+        motion = str(archive["motion_names"][trajectory_id])
         subject = re.search(r"/(S\d{3})/", motion)
         subject = subject.group(1) if subject else motion
-        if window_kind == "right_stride":
-            kinetics_frames = cycle_frames
-        else:
-            # The kinetics strip follows the cache's fixed window on the
-            # exemplar's own reference trial, mapped onto rollout frames.
-            motion_list = MOTION_SETS[str(archive["motion_group"])]
-            _, reference = _rollout_reference(int(archive[f"{prefix}_traj_id"]), motion_list, reference_dir)
-            w0, w1 = load_gait120_kinetics_trial(reference).gait_windows[0]
-            steps = archive[f"{prefix}_kinetics_reference_steps"]
-            kinetics_frames = np.array(
-                [
-                    int(np.flatnonzero(steps == frame)[0])
-                    for frame in np.rint(w0 + (w1 - 1 - w0) * np.asarray(PHASES) / 100).astype(int)
-                ]
-            )
+        # The simulated right stride matched to the human force-plate stride, as in the analysis.
+        motion_list = MOTION_SETS[str(archive["motion_group"])]
+        _, reference = _rollout_reference(trajectory_id, motion_list, reference_dir)
+        steps = archive[f"{prefix}_reference_steps"]
+        kinetics_steps = archive[f"{prefix}_kinetics_reference_steps"]
+        human_window = load_gait120_kinetics_trial(reference, window="right_stride").gait_windows[0]
+        window = match_rollout_right_stride(
+            archive[f"{prefix}_touch_observations"], steps, human_window, int(archive[f"{prefix}_traj_length"])
+        )
+        if window is None:
+            raise ValueError("The selected episode has no simulated stride matching the human force-plate stride.")
+        start, end = window
+        targets = np.rint(start + (end - 1 - start) * np.asarray(phases) / 100).astype(int)
+        available = np.intersect1d(steps, kinetics_steps)
+        if not np.isin(np.arange(start, end), available).all():
+            raise ValueError("The selected episode lacks simultaneous state and kinetics samples for the stride.")
+        covered = np.isin(targets, available)
+        phases = np.asarray(phases)[covered].tolist()
+        if len(phases) < 2 or phases[0] != 0:
+            raise ValueError("The selected episode lacks pose samples from heel strike.")
+        cycle_frames = np.searchsorted(steps, targets[covered])
+        kinetics_frames = cycle_frames
 
         # Resolve the exported joint ordering against the complete installed model.
         addresses = []
@@ -258,7 +229,7 @@ def export_sequence(
             body = model.body(model.geom_bodyid[i]).name
             if (
                 model.geom_type[i] == mujoco.mjtGeom.mjGEOM_MESH
-                and name.startswith("r_")
+                and (name.startswith("r_") or name.endswith("_r"))
                 and body in {"pelvis", "femur_r", "tibia_r", "talus_r", "calcn_r", "toes_r", "patella_r"}
                 and model.geom_group[i] == 0
             ):
@@ -296,7 +267,7 @@ def export_sequence(
             # 1.5 cm of the lowest one stand in for the contact patch.
             patch = foot[foot[:, 2] < foot[:, 2].min() + 0.015]
             paths = {}
-            for depth, name in enumerate(highlights):
+            for depth, name in enumerate(HIGHLIGHTS):
                 tendon = model.tendon(f"{name}_tendon").id
                 a, n = int(data.ten_wrapadr[tendon]), int(data.ten_wrapnum[tendon])
                 points = data.wrap_xpos.reshape(-1, 3)[a : a + n].copy()
@@ -325,11 +296,12 @@ def export_sequence(
         "cycle_frames": cycle_frames.tolist(),
         "cycle_window": [start, end],
         "kinetics_frames": kinetics_frames.tolist(),
-        "kinetics_window": window_kind,
-        "phases": PHASES,
+        "kinetics_window": "right_stride",
+        "shared_simulated_stride": True,
+        "phases": phases,
         "frames": frames,
-        "overlays": overlays(analysis, highlights),
-        "muscle_groups": MUSCLE_GROUPS if extended else None,
+        "overlays": overlays(analysis),
+        "muscle_groups": MUSCLE_GROUPS,
         "cycle_stance": cycle_stance(analysis, reference_dir),
         "muscle_colour_ramp": [EXCITATION_LOW, EXCITATION_HIGH],
         "analysis_cache": str(analysis_cache.resolve()),
@@ -490,16 +462,11 @@ def render_sequence(path: Path) -> None:
         return [point.x, point.y]
 
     projections = {}
-    strips = [("joints", "joints", None, None)]
-    if payload.get("muscle_groups"):
-        overlay = payload["overlays"]["gait120"]
-        strips.append(("kinetics_gait120", "kinetics", overlay, None))
-        strips += [
-            (f"muscles-{group}_gait120", "muscles", overlay, names) for group, names in payload["muscle_groups"].items()
-        ]
-    else:
-        for key, overlay in payload["overlays"].items():
-            strips += [(f"kinetics_{key}", "kinetics", overlay, None), (f"muscles_{key}", "muscles", overlay, None)]
+    overlay = payload["overlays"]["gait120"]
+    strips = [("joints", "joints", None, None), ("kinetics_gait120", "kinetics", overlay, None)]
+    strips += [
+        (f"muscles-{group}_gait120", "muscles", overlay, names) for group, names in payload["muscle_groups"].items()
+    ]
     for strip, category, overlay, shown in strips:
         projections[strip] = []
         frames = payload["kinetics_frames"] if category == "kinetics" else payload["cycle_frames"]
@@ -550,30 +517,27 @@ def render_sequence(path: Path) -> None:
 def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--blender", default="blender")
-    parser.add_argument("--rollout", type=Path)
+    parser.add_argument("--blender", default="blender", help="Blender executable (tested with 4.5).")
+    parser.add_argument("--rollout", type=Path, help="Rollout archive whose episode supplies the poses.")
     parser.add_argument("--episode", type=int, default=1)
     parser.add_argument(
-        "--analysis_cache", type=Path, help="gait120_comparison_cache.pkl holding the human averages for the overlays."
+        "--analysis_cache",
+        type=Path,
+        help="gait120_comparison_cache.pkl holding the Gait120 averages for the overlays.",
     )
     parser.add_argument(
         "--kinetics_reference_dir",
         type=Path,
-        help="Gait120 kinetics references: the exemplar's window and the cohort's stance.",
+        help="Gait120 kinetics references: the episode's force-plate stride and the cohort's stance.",
     )
-    parser.add_argument("--output_dir", type=Path, default=Path("assets/gait120_sequence"))
-    parser.add_argument("--blender-scene", type=Path)
-    parser.add_argument(
-        "--extended",
-        action="store_true",
-        help="Export all eleven EMG muscles and render one Gait120 muscle strip per MUSCLE_GROUPS entry.",
-    )
+    parser.add_argument("--output_dir", type=Path, help="Directory for the pose PNGs and sequence.json.")
+    parser.add_argument("--blender-scene", type=Path, help=argparse.SUPPRESS)  # internal: the Blender pass
     args = parser.parse_args(argv)
     if args.blender_scene:
         render_sequence(args.blender_scene)
         return
-    if args.rollout is None or args.analysis_cache is None or args.kinetics_reference_dir is None:
-        parser.error("--rollout, --analysis_cache and --kinetics_reference_dir are required")
+    if None in (args.rollout, args.analysis_cache, args.kinetics_reference_dir, args.output_dir):
+        parser.error("--rollout, --analysis_cache, --kinetics_reference_dir and --output_dir are required")
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     path = export_sequence(
@@ -582,7 +546,6 @@ def main() -> None:
         args.episode,
         args.analysis_cache,
         args.kinetics_reference_dir.resolve(),
-        extended=args.extended,
     )
     subprocess.run(
         [

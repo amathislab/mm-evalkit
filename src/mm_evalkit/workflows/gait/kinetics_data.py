@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from mm_evalkit.activation import muscle_signal_from_archive
 from mm_evalkit.arrays import FloatArray, IntArray
 from mm_evalkit.datasets.gait120_kinetics import (
     GRF_CHANNELS,
@@ -29,10 +30,20 @@ from mm_evalkit.datasets.gait120_kinetics import (
 )
 from mm_evalkit.policies import PolicySpec
 
+from .cycles import extract_valid_strides_flexible, get_feet_contacts
 from .motion_identity import subject_from_trajectory, trial_from_trajectory
 from .numerics import finite_mean
+from .policy_data import _episode_successful
 from .rollout_validation import has_embedded_kinetics
-from .state import KineticsCohort, KineticsCycles, KineticsOmission, KineticsProfiles, PolicyRun
+from .state import (
+    GaitChannels,
+    KineticsCohort,
+    KineticsCycles,
+    KineticsOmission,
+    KineticsProfiles,
+    PolicyCycles,
+    PolicyRun,
+)
 from .world_grf import load_world_grf
 
 _REFERENCE_NAME = re.compile(r"^(?P<subject>S\d{3})_Trial\d{2}_Step01_Step02$")
@@ -58,6 +69,7 @@ class LoadedPolicyKinetics:
     cycles: KineticsCycles
     omissions: tuple[KineticsOmission, ...]
     references: dict[tuple[int, int], Gait120KineticsTrial]
+    aligned_cycles: PolicyCycles | None = None
 
 
 def _scalar(data: Any, key: str, path: Path) -> Any:
@@ -372,6 +384,25 @@ def _integer_vector(data: Any, key: str, rows: int, path: Path) -> IntArray:
     return values.astype(int, copy=False)
 
 
+def match_rollout_right_stride(
+    touch: FloatArray,
+    state_steps: IntArray,
+    reference_window: tuple[int, int],
+    reference_length: int,
+) -> tuple[int, int] | None:
+    """Match a touch-defined simulated cycle to the human right stride by overlap."""
+    contacts = get_feet_contacts(touch_sensors_data=touch, threshold=0.05)
+    strides = extract_valid_strides_flexible(contacts, expected_n=max(1, round(reference_length / 100)))
+    ref_start, ref_end = reference_window
+    best, best_overlap = None, 0
+    for stride in strides:
+        start, end = int(state_steps[stride.start]), int(state_steps[stride.end - 1]) + 1
+        overlap = min(end, ref_end) - max(start, ref_start)
+        if overlap > best_overlap and overlap * 2 > ref_end - ref_start:
+            best, best_overlap = (start, end), overlap
+    return best
+
+
 def _load_rollout_policy_kinetics(
     policy: PolicySpec,
     *,
@@ -379,6 +410,8 @@ def _load_rollout_policy_kinetics(
     motion_list: tuple[str, ...],
     kinetics_window: KineticsWindow = "left_heel_strike",
     torque_joints: tuple[str, ...] = TORQUE_JOINTS,
+    aligned_channels: GaitChannels | None = None,
+    muscle_signal: str = "excitation",
 ) -> LoadedPolicyKinetics:
     path = policy.trajectory_path.expanduser().resolve()
     torque_cycles: list[FloatArray] = []
@@ -390,6 +423,7 @@ def _load_rollout_policy_kinetics(
     gait_positions: list[int] = []
     omissions: list[KineticsOmission] = []
     references: dict[tuple[int, int], Gait120KineticsTrial] = {}
+    joint_cycles, joint_reference_cycles, muscle_cycles = [], [], []
 
     with np.load(path, allow_pickle=False) as data:
         if not has_embedded_kinetics(data, path):
@@ -472,6 +506,34 @@ def _load_rollout_policy_kinetics(
                     f"Policy kinetics {prefix}_kinetics_reference_steps falls outside its reference in {path}."
                 )
 
+            if aligned_channels is not None:
+                if not _episode_successful(data, episode):
+                    omissions.append(KineticsOmission(policy.id, episode, reference_name, -1, "early_termination"))
+                    continue
+                qpos_columns = np.asarray(aligned_channels.joint_indices_myo) + 6
+                joint = np.rad2deg(data[f"{prefix}_joint_positions"][:, qpos_columns])
+                joint_ref = np.rad2deg(data[f"{prefix}_traj_qpos"][:, qpos_columns])
+                muscle = muscle_signal_from_archive(data, episode, muscle_signal=muscle_signal)[
+                    :, aligned_channels.muscle_indices_myo
+                ]
+                state_indices = _integer_vector(data, f"{prefix}_reference_steps", len(joint), path)
+                simulated_window = match_rollout_right_stride(
+                    data[f"{prefix}_touch_observations"],
+                    state_indices,
+                    reference.gait_windows[0],
+                    int(_scalar(data, f"{prefix}_traj_length", path)),
+                )
+                if simulated_window is None:
+                    omissions.append(
+                        KineticsOmission(policy.id, episode, reference_name, -1, "no_matching_simulated_stride")
+                    )
+                    continue
+                # State and end-labelled kinetics exports use different row offsets.
+                rows = np.searchsorted(state_indices, frame_indices)
+                present = rows < len(state_indices)
+                present[present] &= state_indices[rows[present]] == frame_indices[present]
+                present[present] &= np.isfinite(muscle[rows[present]]).all(axis=1)
+
             policy_torque = raw_torque[:, joint_indexes] / model_mass_kg
             for index, name in enumerate(torque_joints):
                 if name.startswith("knee_angle_"):
@@ -497,7 +559,15 @@ def _load_rollout_policy_kinetics(
                     policy_torque[:, index] *= -1.0
 
             for gait_position, window in enumerate(reference.gait_windows):
-                in_window = _window_samples(frame_indices, window, kinetics_window)
+                if aligned_channels is None:
+                    in_window = _window_samples(frame_indices, window, kinetics_window)
+                else:
+                    # The simulated stride matched to the human one, fully covered.
+                    window = simulated_window
+                    start, end = window
+                    in_window = present & (frame_indices >= start) & (frame_indices < end)
+                    if not np.array_equal(frame_indices[in_window], np.arange(start, end)):
+                        in_window = None
                 if in_window is None:
                     omissions.append(
                         KineticsOmission(
@@ -505,7 +575,11 @@ def _load_rollout_policy_kinetics(
                             episode=episode,
                             reference_name=reference_name,
                             gait_position=gait_position,
-                            reason="incomplete_reference_window_coverage",
+                            reason=(
+                                "incomplete_simulated_stride_coverage"
+                                if aligned_channels is not None
+                                else "incomplete_reference_window_coverage"
+                            ),
                         )
                     )
                     continue
@@ -526,6 +600,10 @@ def _load_rollout_policy_kinetics(
                 subject_ids.append(reference.subject)
                 trial_ids.append(reference.trial)
                 gait_positions.append(gait_position)
+                if aligned_channels is not None:
+                    joint_cycles.append(_phase_normalize_samples(joint[rows[in_window]], covered, window))
+                    joint_reference_cycles.append(_phase_normalize_samples(joint_ref[covered], covered, window))
+                    muscle_cycles.append(_phase_normalize_samples(muscle[rows[in_window]], covered, window))
 
     cycles = (
         KineticsCycles(
@@ -540,7 +618,21 @@ def _load_rollout_policy_kinetics(
         if torque_cycles
         else _empty_cycles(torque_joints)
     )
-    return LoadedPolicyKinetics(policy.id, cycles, tuple(omissions), references)
+    aligned = None
+    if aligned_channels is not None:
+        aligned = PolicyCycles(
+            joint=np.stack(joint_cycles) if joint_cycles else np.empty((0, len(aligned_channels.joint_names), 100)),
+            joint_ref=(
+                np.stack(joint_reference_cycles)
+                if joint_reference_cycles
+                else np.empty((0, len(aligned_channels.joint_names), 100))
+            ),
+            muscle=np.stack(muscle_cycles) if muscle_cycles else np.empty((0, len(aligned_channels.muscle_names), 100)),
+            subject_ids=cycles.subject_ids,
+            trial_ids=cycles.trial_ids,
+            gait_positions=cycles.gait_positions,
+        )
+    return LoadedPolicyKinetics(policy.id, cycles, tuple(omissions), references, aligned)
 
 
 def load_policy_kinetics(
@@ -550,9 +642,15 @@ def load_policy_kinetics(
     motion_list: tuple[str, ...] | None = None,
     kinetics_window: KineticsWindow = "left_heel_strike",
     torque_joints: tuple[str, ...] = TORQUE_JOINTS,
+    aligned_channels: GaitChannels | None = None,
+    muscle_signal: str = "excitation",
 ) -> LoadedPolicyKinetics:
     """Load legacy summary kinetics or the generic rollout's embedded signals."""
+    if aligned_channels is not None and kinetics_window != "right_stride":
+        raise ValueError("Matching with the shared simulated stride requires right_stride kinetics.")
     if policy.kinetics_summary_path is not None:
+        if aligned_channels is not None:
+            raise ValueError("Shared simulated strides require kinetics embedded in the rollout.")
         return _load_summary_policy_kinetics(
             policy, reference_dir=reference_dir, kinetics_window=kinetics_window, torque_joints=torque_joints
         )
@@ -566,6 +664,8 @@ def load_policy_kinetics(
         motion_list=motion_list,
         kinetics_window=kinetics_window,
         torque_joints=torque_joints,
+        aligned_channels=aligned_channels,
+        muscle_signal=muscle_signal,
     )
 
 
@@ -603,6 +703,8 @@ def load_kinetics_cohort(
     motion_list: tuple[str, ...] | None = None,
     kinetics_window: KineticsWindow = "left_heel_strike",
     torque_joints: tuple[str, ...] = TORQUE_JOINTS,
+    aligned_channels: GaitChannels | None = None,
+    muscle_signal: str = "excitation",
 ) -> KineticsCohort | None:
     """Load the optional all-policy kinetics layer and require one reference sample."""
     summary_configured = [run.policy.kinetics_summary_path is not None for run in runs]
@@ -625,6 +727,8 @@ def load_kinetics_cohort(
             motion_list=motion_list,
             kinetics_window=kinetics_window,
             torque_joints=torque_joints,
+            aligned_channels=aligned_channels,
+            muscle_signal=muscle_signal,
         )
         for run in runs
     ]
@@ -660,6 +764,8 @@ def load_kinetics_cohort(
 
     for run, result in zip(runs, loaded, strict=True):
         run.kinetics_cycles = result.cycles
+        if result.aligned_cycles is not None:
+            run.cycles = result.aligned_cycles
         run.kinetics_omissions = result.omissions
         if result.omissions:
             print(f"  Policy {run.label}: excluded {len(result.omissions)} unavailable/incomplete kinetics input(s).")

@@ -15,6 +15,7 @@ from mm_evalkit.workflows.gait.kinetics_data import (
     select_kinetics_subset,
     write_kinetics_omission_audit,
 )
+from mm_evalkit.workflows.gait.state import GaitChannels
 
 from .conftest import make_run
 
@@ -83,8 +84,7 @@ def _policy(summary: Path, *, swap: bool = False, policy_id: str = "policy") -> 
     )
 
 
-def _write_embedded_rollout(path: Path, torque_joints: tuple[str, ...] = TORQUE_JOINTS) -> None:
-    rows = 200
+def _write_embedded_rollout(path: Path, torque_joints: tuple[str, ...] = TORQUE_JOINTS, *, rows: int = 200) -> None:
     phase = np.arange(rows, dtype=float)
     model_mass_kg = 10.0
     body_weight_n = model_mass_kg * 9.80665
@@ -111,6 +111,57 @@ def _write_embedded_rollout(path: Path, torque_joints: tuple[str, ...] = TORQUE_
         episode_0_force_sensor_values=sensors,
         episode_0_kinetics_reference_steps=np.arange(rows, dtype=int),
     )
+
+
+def test_shared_stride_uses_simulated_boundaries_for_angles_and_kinetics(tmp_path: Path) -> None:
+    reference = tmp_path / "S012" / "S012_Trial05_Step01_Step02.npz"
+    _write_reference(reference)
+    with np.load(reference) as archive:
+        values = dict(archive)
+    values["computed_grf"][:, 1] = 0.0
+    values["computed_grf"][110:160, 1] = 1.0
+    np.savez(reference, **values)
+
+    rollout = tmp_path / "rollout.npz"
+    _write_embedded_rollout(rollout, rows=219)
+    with np.load(rollout) as archive:
+        values = dict(archive)
+    steps = np.arange(219)
+    joints = np.zeros((219, 7))
+    joints[:, 6] = np.deg2rad(steps)
+    touch = np.zeros((219, 4))
+    touch[:60, 0] = 1
+    touch[100:160, 0] = 1
+    values.update(
+        episode_0_reference_steps=steps,
+        episode_0_kinetics_reference_steps=steps + 1,
+        episode_0_joint_positions=joints,
+        episode_0_traj_length=220,
+        episode_0_traj_qpos=np.vstack((joints, joints[-1])),
+        episode_0_muscle_commands=steps[:, None] / 219,
+        episode_0_touch_observations=touch,
+    )
+    np.savez(rollout, **values)
+    policy = PolicySpec(id="policy", label="Policy", trajectory_path=rollout, color="blue")
+    channels = GaitChannels(("hip_flexion_r",), ("soleus_r",), (0,), (0,))
+    result = load_policy_kinetics(
+        policy,
+        reference_dir=tmp_path,
+        motion_list=("dataset/S012/Trial05/motion",),
+        kinetics_window="right_stride",
+        aligned_channels=channels,
+    )
+
+    assert result.aligned_cycles is not None
+    joint = result.aligned_cycles.joint[0, 0]
+    muscle = result.aligned_cycles.muscle[0, 0]
+    torque = result.cycles.torque[0, 0]
+    assert joint[0] == pytest.approx(100)
+    assert joint[-1] == pytest.approx(217)
+    assert result.references[(12, 5)].gait_windows == ((110, 220),)
+    np.testing.assert_allclose(joint, torque + 1, equal_nan=True)
+    np.testing.assert_allclose(joint, muscle * 219, equal_nan=True)
+    np.testing.assert_array_equal(result.aligned_cycles.subject_ids, result.cycles.subject_ids)
 
 
 def test_generic_rollout_compares_extended_moments_when_requested(tmp_path: Path) -> None:

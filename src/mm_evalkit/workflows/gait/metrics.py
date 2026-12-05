@@ -13,7 +13,21 @@ from .state import GaitAnalysis, HumanToHumanMetrics, PerSubjectMetrics, Populat
 
 def compute_rsm(subject_muscle_data):
     """Return the channel-by-channel correlation matrix for one profile."""
-    return _compute_rsm(subject_muscle_data)
+    data = np.asarray(subject_muscle_data)
+    covered = np.isfinite(data).all(axis=0)
+    if covered.all():
+        return _compute_rsm(data)
+    if np.count_nonzero(covered) < 2:
+        return np.full((data.shape[0], data.shape[0]), np.nan)
+    return _compute_rsm(data[:, covered])
+
+
+def _waveform_rsa(first, second):
+    """Compare muscle associations over the same observed gait phases."""
+    shared = np.isfinite(first).all(axis=0) & np.isfinite(second).all(axis=0)
+    if np.count_nonzero(shared) < 2:
+        return np.nan, np.nan
+    return rsa(compute_rsm(first[:, shared]), compute_rsm(second[:, shared]))
 
 
 def _empty_per_channel(names, aggregate):
@@ -82,7 +96,10 @@ def compute_human_to_model_metrics_population(analysis: GaitAnalysis) -> None:
         ]
 
         for subj_idx in range(n_human_subjects):
-            rsa_spearman, rsa_pearson = rsa(policy_muscle_rsm, human.muscle_rsms[subj_idx])
+            if analysis.config.shared_simulated_stride:
+                rsa_spearman, rsa_pearson = _waveform_rsa(policy_avg_muscle_gaits, human.muscle_data[subj_idx])
+            else:
+                rsa_spearman, rsa_pearson = rsa(policy_muscle_rsm, human.muscle_rsms[subj_idx])
             metrics.rsa_matrix[0, subj_idx] = rsa_spearman
             metrics.rsa_matrix_pearson[0, subj_idx] = rsa_pearson
 
@@ -147,7 +164,10 @@ def compute_human_to_model_metrics_per_subject(analysis: GaitAnalysis) -> None:
 
             # Per-subject RSA: one RSM per subject (computed before any group averaging)
             # on both sides, then correlated over the lower off-diagonal triangle.
-            rsa_spearman, rsa_pearson = rsa(run.profiles.per_subject_muscle_rsm[subj_idx], human_rsm)
+            if analysis.config.shared_simulated_stride:
+                rsa_spearman, rsa_pearson = _waveform_rsa(policy_muscle_gaits, human_muscle_gaits)
+            else:
+                rsa_spearman, rsa_pearson = rsa(run.profiles.per_subject_muscle_rsm[subj_idx], human_rsm)
             metrics.rsa_matrix[0, subj_pos] = rsa_spearman
             metrics.rsa_matrix_pearson[0, subj_pos] = rsa_pearson
             metrics.rsa.append(rsa_spearman)
