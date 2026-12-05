@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mm_evalkit.datasets.motion_sets import ULTRAMOCAP_MOTION_SETS
 from mm_evalkit.datasets.ultra_mocap import (
     load_aligned_emg,
 )
@@ -27,6 +28,7 @@ from mm_evalkit.workflows.bimanual.models import (
 )
 from mm_evalkit.workflows.bimanual.muscles import (
     build_muscle_groups,
+    load_muscle_names,
 )
 from mm_evalkit.workflows.bimanual.pipeline import (
     analyse_policy,
@@ -35,6 +37,7 @@ from mm_evalkit.workflows.bimanual.pipeline import (
 from mm_evalkit.workflows.bimanual.references import (
     select_reference_record,
 )
+from mm_evalkit.workflows.bimanual.render import prepare_clip
 from mm_evalkit.workflows.bimanual.rollout import (
     resolve_trial_stems,
     validate_policy_rollouts,
@@ -206,6 +209,48 @@ def test_rollout_validation_rejects_incompatible_arrays(
     with np.load(path, allow_pickle=True) as data:
         with pytest.raises(ValueError, match=message):
             validate_rollout(data, path, expected_activation_count=4)
+
+
+TESTING_GROUP = "ULTRA_MOCAP_BIMANUAL_TESTING_SUBJECTS"
+
+
+def _render_rollout(tmp_path: Path, **overrides) -> Path:
+    """A valid archive for the render adapter: episode 0 is traj_id 2 of the testing group."""
+    fields = {
+        "motion_group": np.array(TESTING_GROUP),
+        "episode_0_traj_id": np.array(2),
+        "episode_0_muscle_activations": np.zeros((7, len(load_muscle_names()))),
+    }
+    fields.update(overrides)
+    return _rollout_file(tmp_path, **fields)
+
+
+@pytest.mark.parametrize(
+    ("override", "requested", "message"),
+    [
+        ({"dt": np.array(0.02)}, 2, "dt must be 0.01"),
+        ({}, 0, "but the render requested 'P11_ArmSwing_Slow'"),
+        ({"motion_group": np.array("GAIT120_TESTING")}, 2, "not an ULTRA-MoCap motion group"),
+    ],
+)
+def test_render_rejects_a_rollout_that_does_not_match_the_trial(tmp_path, override, requested, message):
+    trial_stem = Path(ULTRAMOCAP_MOTION_SETS[TESTING_GROUP][requested]).name
+
+    with pytest.raises(ValueError, match=message):
+        prepare_clip(
+            trajectory_path=_render_rollout(tmp_path, **override),
+            episode=0,
+            trial_stem=trial_stem,
+            dataset_dir=tmp_path,
+        )
+
+
+def test_render_warns_that_an_untagged_rollout_cannot_be_checked(tmp_path):
+    path = _render_rollout(tmp_path, motion_group=np.array(""))
+
+    # The fixture is flat, so segmentation fails after the warning.
+    with pytest.warns(UserWarning, match="records no motion_group"), pytest.raises(RuntimeError, match="segment"):
+        prepare_clip(trajectory_path=path, episode=0, trial_stem="P11_ArmSwing_Slow", dataset_dir=tmp_path)
 
 
 def test_policy_comparison_requires_identical_reference_episodes(tmp_path):

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import numpy as np
 
 from mm_evalkit.activation import activation_sample_phase, align_activation_to_observation_timeline
+from mm_evalkit.datasets.motion_sets import ULTRAMOCAP_MOTION_SETS
 from mm_evalkit.datasets.ultra_mocap import find_preprocessed_emg, load_aligned_emg
 from mm_evalkit.paths import resolve_dataset_path
 from mm_evalkit.rendering.models import CameraConfig, RenderClip, SignalComparison, TendonSignal
@@ -18,6 +20,7 @@ from mm_evalkit.workflows.bimanual.segmentation import (
 
 from .constants import CONTROL_FREQUENCY_HZ, EMG_MUSCLE_GROUPS
 from .muscles import load_muscle_names
+from .rollout import _embedded_motion_group, open_rollout, resolve_trial_stems
 
 CHANNELS = ("IM EMG4", "IM EMG5", "IM EMG6")
 COLORS = ("#4c9aff", "#ff9f43", "#45d483")
@@ -26,6 +29,30 @@ TENDON_COLORS = (
     (1.00, 0.46, 0.14),
     (0.28, 1.00, 0.50),
 )
+
+
+def _check_trial_stem(archive, metadata, episode: int, trial_stem: str) -> None:
+    """Fail when the archive's own provenance names a different trial.
+
+    Archives without ``motion_group`` cannot be checked: their ``traj_id`` only
+    has a meaning relative to the motion group used for the export.
+    """
+    group = _embedded_motion_group(archive, metadata.path)
+    if group is None:
+        warnings.warn(
+            f"{metadata.path} records no motion_group, so episode {episode} cannot be "
+            f"checked against trial {trial_stem!r}.",
+            stacklevel=3,
+        )
+        return
+    motion_paths = ULTRAMOCAP_MOTION_SETS.get(group)
+    if motion_paths is None:
+        raise ValueError(f"{metadata.path}: motion_group {group!r} is not an ULTRA-MoCap motion group.")
+    recorded = resolve_trial_stems(archive, metadata, motion_paths, episodes=(episode,))[episode]
+    if recorded != trial_stem:
+        raise ValueError(
+            f"Episode {episode} of {metadata.path} is {recorded!r} in {group}, but the render requested {trial_stem!r}."
+        )
 
 
 def prepare_clip(
@@ -49,8 +76,13 @@ def prepare_clip(
     if not source.is_file():
         raise FileNotFoundError(f"Rollout archive does not exist: {source}")
     root = resolve_dataset_path("ultra-mocap", dataset_dir)
+    muscle_names = load_muscle_names()
 
-    with np.load(source, allow_pickle=True) as archive:
+    # Validates dt (100 Hz is assumed below), shapes and the activation width.
+    with open_rollout(source, expected_activation_count=len(muscle_names)) as (archive, metadata):
+        if not 0 <= episode < metadata.n_episodes:
+            raise ValueError(f"Episode {episode} is outside the rollout range [0, {metadata.n_episodes - 1}].")
+        _check_trial_stem(archive, metadata, episode, trial_stem)
         prefix = f"episode_{episode}"
         qpos = np.asarray(archive[f"{prefix}_joint_positions"], dtype=float)
         exported = np.asarray(archive[f"{prefix}_muscle_activations"], dtype=float)
@@ -78,7 +110,6 @@ def prepare_clip(
     emg_path = find_preprocessed_emg(subject, trial_stem, [root])
     aligned_emg = load_aligned_emg(emg_path, len(qpos), CONTROL_FREQUENCY_HZ, required_channels=CHANNELS)
     human = aligned_emg[list(CHANNELS)].to_numpy(dtype=float)
-    muscle_names = load_muscle_names()
     group_columns = [[muscle_names.index(name) for name in EMG_MUSCLE_GROUPS[channel][1]] for channel in CHANNELS]
     policy = np.column_stack([activation[:, columns].mean(axis=1) for columns in group_columns])
     valid = complete_cycle_boundaries(np.concatenate((human, policy), axis=1), selected[3])
