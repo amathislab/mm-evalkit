@@ -55,6 +55,20 @@ def test_signal_panel_advances_with_the_sample_position():
     assert not np.array_equal(first, last)
 
 
+@pytest.mark.parametrize("position", [0.0, 4.5, 9.0])
+def test_signal_panel_frame_matches_a_full_redraw(position):
+    """Redrawing only the moving artists must give the frame a full redraw gives."""
+    panel = SignalPanel(_clip())
+    blitted = panel.render(sample_position=position)
+
+    for artist in panel.figure.findobj(lambda artist: artist.get_animated()):
+        artist.set_animated(False)
+    panel.canvas.draw()
+    redrawn = np.asarray(panel.canvas.buffer_rgba())[:, :, :3]
+
+    np.testing.assert_array_equal(blitted, redrawn)
+
+
 def test_side_by_side_produces_a_full_hd_frame_from_any_scene_view():
     """The layout resizes whatever the scene backend rendered; it owns no camera."""
     clip = _clip()
