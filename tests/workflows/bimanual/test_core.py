@@ -160,6 +160,12 @@ def test_period_estimate_is_an_autocorrelation_peak_not_the_window_edge():
     assert len(selected[3]) == 4
 
 
+def test_public_api_names_resolve():
+    import mm_evalkit.workflows.bimanual as bimanual
+
+    assert [name for name in bimanual.__all__ if not hasattr(bimanual, name)] == []
+
+
 def _rollout_file(tmp_path: Path, **overrides) -> Path:
     fields = {
         "n_episodes": np.array(1),
