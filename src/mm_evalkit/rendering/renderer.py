@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -35,11 +36,16 @@ class VideoRenderer:
 
     def render(self, clip: RenderClip, output: str | Path) -> Path:
         output_path = Path(output).expanduser().resolve()
-        scene = self.scene_factory(clip)
-        panel = self.panel_factory(clip)
-        encoder = FFmpegEncoder(output_path, width=1920, height=1080, fps=self.fps)
         n_frames = round(clip.duration_seconds * self.fps) + 1
-        try:
+        # Everything created so far is closed even when a later step fails.
+        with ExitStack() as resources:
+            scene = self.scene_factory(clip)
+            resources.callback(scene.close)
+            panel = self.panel_factory(clip)
+            resources.callback(panel.close)
+            encoder = FFmpegEncoder(output_path, width=1920, height=1080, fps=self.fps)
+            # Deletes the partial video unless encoder.close() below has published it.
+            resources.callback(encoder.abort)
             for frame_number in range(n_frames):
                 elapsed = min(frame_number / self.fps, clip.duration_seconds)
                 sample_position = min(elapsed * clip.sample_hz, len(clip.qpos) - 1)
@@ -54,9 +60,6 @@ class VideoRenderer:
                 encoder.write(frame)
                 if frame_number % max(self.fps * 2, 1) == 0 or frame_number == n_frames - 1:
                     print(f"Rendered {frame_number + 1}/{n_frames} frames")
-        finally:
-            scene.close()
-            panel.close()
             encoder.close()
         print(f"Saved {output_path}")
         return output_path
