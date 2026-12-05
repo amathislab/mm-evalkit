@@ -1248,10 +1248,12 @@ def render_figure(data: dict, output_dir: Path, sequence_dir: Path) -> Path:
         ],
     ]
     seed_counts = {len(run["seeds"]) for run in runs}
+    max_seeds = max(seed_counts)
     seed_label = f"{seed_counts.pop()} seeds" if len(seed_counts) == 1 else "seeds"
     handles = [
         Line2D([], [], color=HUMAN_TRACE, lw=2.2, label=HUMAN_TRACE_LABEL),
-        Patch(facecolor=INK_MUTED, alpha=0.12, lw=0, label=f"±1 SD over {seed_label}"),
+        # The band key only when some policy pools several seeds.
+        *([Patch(facecolor=INK_MUTED, alpha=0.12, lw=0, label=f"±1 SD over {seed_label}")] if max_seeds > 1 else []),
         Patch(facecolor=HUMAN_BAR, alpha=0.45, hatch="///", edgecolor=HUMAN_BAR, label="Gait120 between-subject"),
         *(
             [
