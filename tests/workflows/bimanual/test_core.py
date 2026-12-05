@@ -42,7 +42,11 @@ from mm_evalkit.workflows.bimanual.rollout import (
     validate_policy_rollouts,
     validate_rollout,
 )
-from mm_evalkit.workflows.bimanual.segmentation import estimate_period_samples, select_declared_critical_joint
+from mm_evalkit.workflows.bimanual.segmentation import (
+    estimate_period_samples,
+    segment_cycles,
+    select_declared_critical_joint,
+)
 from mm_evalkit.workflows.bimanual.trials import load_trial
 
 
@@ -158,6 +162,12 @@ def test_period_estimate_is_an_autocorrelation_peak_not_the_window_edge():
 
     assert selected is not None
     assert len(selected[3]) == 4
+
+
+def test_repetitions_slower_than_the_period_window_are_still_segmented():
+    """A 25 s period leaves no autocorrelation peak below 20 s; prominence still separates it."""
+    time = np.arange(12000) / 100.0
+    assert len(segment_cycles(np.cos(2.0 * np.pi * time / 25.0))) == 3
 
 
 def test_public_api_names_resolve():
