@@ -82,7 +82,12 @@ class FFmpegEncoder:
         if return_code:
             self._discard()
             raise RuntimeError(f"FFmpeg exited with status {return_code}.")
-        os.replace(self._partial, self.output)
+        try:
+            os.replace(self._partial, self.output)
+        except OSError as error:
+            # The encode succeeded (the output may be open in a player), so keep the result.
+            error.add_note(f"The finished video was kept at {self._partial}.")
+            raise
 
     def abort(self) -> None:
         """Stop FFmpeg and delete the partial file; an existing video is left as it was."""
