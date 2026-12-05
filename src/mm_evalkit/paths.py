@@ -56,7 +56,8 @@ def resolve_dataset_path(
     The exact resolved absolute path is returned so callers can store it in
     their run manifest. No dataset-specific directory guessing is performed.
     An empty environment or YAML value counts as unset; an empty explicit
-    value is an error, because it usually comes from an unset shell variable.
+    string is an error, because it usually comes from an unset shell variable.
+    ``Path("")`` cannot be detected: it equals ``Path(".")``, the working directory.
     """
     normalized = dataset.strip().casefold()
     try:

@@ -11,6 +11,9 @@ import pandas as pd
 
 def validate_emg_roots(roots: Collection[str | Path]) -> tuple[Path, ...]:
     """Require explicitly supplied directories before processing any rollout."""
+    if any(isinstance(root, str) and not root.strip() for root in roots):
+        # Path("") is the working directory, which would pass the is_dir check below.
+        raise ValueError("A preprocessed ULTRA-MoCap EMG root given as an argument is empty.")
     paths = tuple(Path(root) for root in roots)
     if not paths:
         raise ValueError("At least one preprocessed ULTRA-MoCap EMG root is required.")
