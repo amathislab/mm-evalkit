@@ -67,7 +67,7 @@ def load_human_cohort(config, channels: GaitChannels, muscle_map, subjects, plot
             muscle_map=muscle_map,
         )
         cohort = HumanCohort(
-            all_subjects=[],
+            all_subjects=list(data.subjects),
             joint_names=list(data.joint_names),
             muscle_names=list(data.muscle_names),
             joint_by_step=empty,
@@ -75,7 +75,7 @@ def load_human_cohort(config, channels: GaitChannels, muscle_map, subjects, plot
             earlier_joint_by_step=empty,
             earlier_muscle_by_step=empty,
             omissions=(),
-            subjects=[],
+            subjects=list(data.subjects),
             joint_data=data.joint_data,
             muscle_data=data.muscle_data,
         )
@@ -222,13 +222,21 @@ def select_gait_subset(analysis: GaitAnalysis, gait_position) -> None:
                 raise RuntimeError(f"Policy {run.policy.id!r} has no loaded kinetics cycles.")
             available &= kinetics_data.available_subjects(run.kinetics_cycles, active_subjects, gait_position)
         available_by_policy[run.policy.id] = available
-    active_subjects = list(
-        shared_policy_subjects(
-            active_subjects,
-            available_by_policy,
-            selection=gait_selection_label(gait_position),
+    try:
+        active_subjects = list(
+            shared_policy_subjects(
+                active_subjects,
+                available_by_policy,
+                selection=gait_selection_label(gait_position),
+            )
         )
-    )
+    except ValueError as exc:
+        if gait_position is None:
+            raise
+        # Episodes that end before a later stride leave that one gait position
+        # without a comparable cohort. Skip the position; the pooled selection must
+        # still be comparable and keeps raising.
+        raise NoSubjectsForGaitError(str(exc)) from exc
     analysis.cohort_subjects = tuple(active_subjects)
 
     # --- Human ground truth = the step(s) matching this gait selection ---

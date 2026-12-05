@@ -1,9 +1,12 @@
 """Gait selection: one position at a time, or every gait pooled."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from mm_evalkit.workflows.gait import human_data
+from mm_evalkit.workflows.gait.models import NoSubjectsForGaitError
 from mm_evalkit.workflows.gait.state import PolicyCycles
 
 from .conftest import JOINTS, MUSCLES, make_analysis, make_cohort, make_run
@@ -94,6 +97,20 @@ def test_policy_comparison_requires_shared_subjects():
 
     with pytest.raises(ValueError, match="no shared subjects"):
         human_data.select_gait_subset(analysis, None)
+
+
+def test_a_policy_without_a_second_stride_skips_only_that_gait():
+    """Episodes that end before stride 2 make gait 2 incomparable, not the whole run."""
+    analysis, _ = _two_subject_analysis()
+    source = analysis.policies[0].cycles
+    analysis.policies = [make_run("policy", cycles=replace(source, gait_positions=np.zeros(3, dtype=int)))]
+
+    # The pipeline skips a gait position on this error and moves on to the next one.
+    with pytest.raises(NoSubjectsForGaitError, match="no retained rollout cycles for gait 2"):
+        human_data.select_gait_subset(analysis, 1)
+
+    human_data.select_gait_subset(analysis, None)
+    assert analysis.human.subjects == [51, 52]
 
 
 def test_gait_selection_names():

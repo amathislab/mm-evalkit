@@ -94,6 +94,37 @@ def test_a_population_only_analysis_skips_the_subject_split(tmp_path):
     assert all(run.per_subject is None for run in analysis.policies)
 
 
+def test_a_wang_cohort_renders_the_population_rsa_figure(tmp_path, monkeypatch):
+    """The annotated RSA matrix labels every human row with its subject id."""
+    from mm_evalkit.datasets import wang
+    from mm_evalkit.workflows.gait import human_data, metrics
+    from mm_evalkit.workflows.gait.plotting import rsa
+
+    from .conftest import make_channels, make_config
+
+    rng = np.random.default_rng(1)
+    n_subjects = len(wang.SUBJECTS)
+
+    def fake_profiles(_dataset_dir):
+        joints = rng.normal(0.0, 1.0, (n_subjects, len(JOINTS), 100))
+        muscles = rng.normal(0.5, 0.1, (n_subjects, len(MUSCLES), 100))
+        return joints, muscles, tuple(JOINTS), tuple(MUSCLES)
+
+    monkeypatch.setattr(wang, "load_wang_profiles", fake_profiles)
+    analysis = _analysis(tmp_path)
+    analysis.config = make_config(dataset_name="Wang", subject_based=False)
+    analysis.human = human_data.load_human_cohort(
+        analysis.config, make_channels(), {name: name for name in MUSCLES}, None, tmp_path
+    )
+
+    metrics.compute_human_to_human_metrics(analysis)
+    metrics.compute_human_to_model_metrics_population(analysis)
+    rsa.plot_rsa_results(analysis)
+
+    assert analysis.human.subjects == list(wang.SUBJECTS)
+    assert (tmp_path / "human_to_human_muscle_rsa_matrix.svg").is_file()
+
+
 def _kinetics_cycles(reference, offset):
     return KineticsCycles(
         torque=reference[:, :6] + offset,
