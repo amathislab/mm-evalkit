@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+# Headless EGL is the useful default on Linux render hosts. MuJoCo rejects
+# MUJOCO_GL=egl on Windows and macOS at import time, so leave the platform
+# default there.
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("MUJOCO_GL", "egl")
 
 import mujoco
 import numpy as np
