@@ -13,8 +13,9 @@ exact test (see the resolution note below). The matrix is read in two ways:
 
 * **across units** (``across subjects``) -- average each condition
   over the channels first, leaving one number per unit, and pair the two conditions
-  unit by unit. One test per comparison. Answers "is A closer to the humans than B,
-  subject for subject?".
+  unit by unit. Both averages of a unit cover the same channels: those finite in
+  both conditions. One test per comparison. Answers "is A closer to the humans
+  than B, subject for subject?".
 * **per channel** (``per joint`` / ``per muscle``) -- do *not* average over the
   channels: run the same paired-over-units test separately on each joint / muscle, and
   Holm-correct across the channels of that one comparison. Answers "*which* joints and
