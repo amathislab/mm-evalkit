@@ -58,11 +58,15 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
+      # mm-evalkit selects MuJoCo's EGL backend on Linux, and importing it needs libEGL:
+      # without it, PyOpenGL 3.1.10 raises an AttributeError that MuJoCo does not catch.
+      # opencv-python needs libGL. No test creates a GL context.
+      - name: Install the EGL and GL libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgl1
+
       - name: Install mm-evalkit with its development tools
         run: python -m pip install --disable-pip-version-check -e ".[dev]"
 
-      # MUJOCO_GL is left unset. No test creates a GL context, and MuJoCo reports a
-      # missing GL library only when one is created, so no system packages are installed.
       # -rs lists skipped tests, so an optional dependency that fails to import is visible.
       - name: Run the tests
         run: pytest -q -rs
