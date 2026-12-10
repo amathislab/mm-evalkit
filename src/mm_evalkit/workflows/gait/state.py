@@ -105,6 +105,16 @@ class HumanCohort:
     def n_subjects(self) -> int:
         return int(self.joint_data.shape[0])
 
+    @property
+    def unit_ids(self) -> list[int]:
+        """One id per row of ``joint_data`` and ``muscle_data``.
+
+        Subject ids when the dataset has them. A population-only dataset such as
+        Wang has profiles of distinct subjects without ids that match the policy
+        subjects, so its rows are identified by their position.
+        """
+        return [int(subject) for subject in self.subjects] if self.subjects else list(range(self.n_subjects))
+
 
 @dataclass(frozen=True)
 class PolicyCycles:

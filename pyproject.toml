@@ -31,15 +31,24 @@ classifiers = [
 ]
 dependencies = [
   "matplotlib>=3.8",
+  "mne>=1.13",
+  "monalysa>=0.2.1",
   "mujoco>=3.3",
   "musclemimic-models>=1.0.2",
+  "neurokit2>=0.3",
   "numpy>=2.0",
   "pandas>=2.2",
   "pyyaml>=6.0",
+  "rsatoolbox>=1.0",
+  "scikit-learn>=1.5",
   "scipy>=1.14",
 ]
 
 [project.optional-dependencies]
+# myo-sim holds MyoSuite's 3CC-r fatigue model. It requires mujoco<4.
+fatigue = [
+  "myo-sim>=0.2.5",
+]
 render = [
   "imageio-ffmpeg>=0.6",
   "opencv-python>=4.10",
