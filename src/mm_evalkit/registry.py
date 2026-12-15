@@ -61,6 +61,14 @@ _DATASETS = (
         description="Bimanual upper-limb kinematics and sEMG from ULTRA-MoCap.",
         aliases=("ultramocap",),
     ),
+    DatasetAdapter(
+        name="gaze",
+        workflow="gaze",
+        body_model="eyes",
+        module="mm_evalkit.workflows.gaze",
+        entrypoint="main",
+        description="Compare predicted and recorded gaze directions across devices.",
+    ),
 )
 
 

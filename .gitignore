@@ -3,6 +3,7 @@
 /.pytest_cache/
 /.ruff_cache/
 /.venv/
+/mm_evalkit_outputs/
 **/__pycache__/
 *.py[cod]
 *.egg-info/
