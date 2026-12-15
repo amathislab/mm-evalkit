@@ -1,6 +1,8 @@
 """Compare external rollouts and analytical controls on identical gaze samples."""
 
 import json
+from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
@@ -9,7 +11,9 @@ from ...datasets.gaze import TRIAL
 from ...policies import PolicySpec, validate_policy_files
 from ...stats.gaze import summarize_gaze
 from .analysis import score_gaze
+from .controls import Control
 from .rollout import Study
+from .sensitivity import gaze_sensitivity
 
 
 def _held_out(people, candidates):
@@ -47,6 +51,9 @@ def compare_gaze(
     exclude_initiating=False,
     outcomes=(),
     select_policy=False,
+    controls: Sequence[Control] = (),
+    translate: bool = False,
+    sensitivity_grid: pd.DataFrame | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Compare on matched frames. Conditions and trial filters never shorten simulation history."""
     validate_policy_files(policies)
@@ -64,6 +71,8 @@ def compare_gaze(
         conditions=conditions,
         exclude_initiating=exclude_initiating,
         outcomes=outcomes,
+        controls=controls,
+        translate=translate,
     )
     keys = [*TRIAL, "condition", "task", "policy"]
     trials = samples.groupby(keys, as_index=False).agg(
@@ -88,6 +97,9 @@ def compare_gaze(
     if not calibration.empty:
         tables["calibration"] = calibration
         _, tables["raw_summary"] = summarize_gaze(trials.assign(mae_deg=trials.raw_mae_deg), reference=reference)
+    if sensitivity_grid is not None:
+        analysis = gaze_sensitivity(samples, sensitivity_grid, reference=reference)
+        tables.update({f"sensitivity_{key}": value for key, value in analysis.items()})
     if select_policy:
         tables["held_out"] = _held_out(people, directions)
     return tables
@@ -100,12 +112,24 @@ def run_analysis(
     *,
     plots: bool = True,
     save_samples: bool = False,
+    controls: Sequence[Control] = (),
+    translate: bool = False,
+    sensitivity_grid: pd.DataFrame | None = None,
     **options,
 ):
     """Write a new local result directory. Observation traces are opt-in."""
     if destination.exists():
         raise FileExistsError(f"{destination} already exists")
-    tables = compare_gaze(study, policies, **options)
+    controls = tuple(controls)
+    tables = compare_gaze(
+        study, policies, controls=controls, translate=translate, sensitivity_grid=sensitivity_grid, **options
+    )
+    if sensitivity_grid is not None:
+        options["sensitivity_grid"] = sensitivity_grid.to_dict(orient="records")
+    if controls:
+        options["controls"] = [asdict(control) for control in controls]
+    if translate:
+        options["translate"] = True
     destination.mkdir(parents=True, exist_ok=False)
     for name, table in tables.items():
         if name != "samples" or save_samples:

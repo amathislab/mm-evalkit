@@ -195,3 +195,37 @@ def test_openxr_binocular_rays_pose_and_large_clock_origin(tmp_path):
     assert "rotated" in set(samples["policy"])
     assert all(block["frame"].tolist() == [8, 9, 11, 12] for _, block in samples.groupby("policy"))
     np.testing.assert_allclose(samples["error_deg"], 0, atol=1e-12)
+
+
+def test_sensitivity_output_requires_explicit_symmetric_grid(recording, tmp_path):
+    source, stimulus = recording
+    specs = []
+    for name, angle in (("center", 0), ("positive", 2), ("negative", -2)):
+        path = tmp_path / f"{name}.npz"
+        np.savez(path, **_prediction(stimulus, angle))
+        specs.append({"id": name, "label": name, "trajectory_data_path": str(path)})
+    config = tmp_path / "models.yml"
+    config.write_text(yaml.safe_dump({"policies": specs}), encoding="utf8")
+    grid = tmp_path / "grid.csv"
+    grid.write_text("policy,speed\ncenter,10\nnegative,9\npositive,11\n", encoding="utf8")
+    output = tmp_path / "report"
+    assert (
+        _gaze(
+            source,
+            "--policy-config-file",
+            config,
+            "--reference",
+            "center",
+            "--sensitivity-grid",
+            grid,
+            "--plots-dir",
+            output,
+            "--no-plots",
+        )
+        == 0
+    )
+    assert pd.read_csv(output / "sensitivity_parameters.csv").sensitivity_deg.item() == pytest.approx(20)
+    assert pd.read_csv(output / "sensitivity_design.csv")["rank"].item() == 1
+    assert not (output / "samples.csv").exists()
+    protocol = json.loads((output / "protocol.json").read_text(encoding="utf8"))
+    assert protocol["options"]["sensitivity_grid"][0] == {"policy": "center", "speed": 10}

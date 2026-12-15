@@ -11,6 +11,7 @@ import pandas as pd
 from ...cli_options import add_plots_dir
 from ...datasets.gaze import read_gaze_csv, read_openxr_gaze
 from ...policies import load_policy_specs, single_policy_spec
+from .controls import Control
 from .pipeline import run_analysis
 from .rollout import Study
 
@@ -38,6 +39,17 @@ def build_parser():
     parser.add_argument("--reference", default="delayed", help="Control or policy ID for paired differences")
     parser.add_argument("--delay_ms", "--delay-ms", type=float, default=152, help="Analytical control delay")
     parser.add_argument("--pose_delay_ms", "--pose-delay-ms", type=float, default=8)
+    parser.add_argument(
+        "--translate", action="store_true", help="Compensate head translation as well as rotation in a separate control"
+    )
+    parser.add_argument(
+        "--control",
+        action="append",
+        nargs=4,
+        default=[],
+        metavar=("ID", "SOURCE", "LAG_MS", "TAU_MS"),
+        help="Compare a delayed and optionally smoothed control derived from a policy or analytical control. Repeatable.",
+    )
     parser.add_argument("--warmup_ms", "--warmup-ms", type=float, default=400)
     parser.add_argument("--clock", choices=["arrival", "offset"], default="arrival")
     parser.add_argument("--shift_ms", "--shift-ms", type=float, default=0, help="Shift prediction query time")
@@ -45,6 +57,9 @@ def build_parser():
     parser.add_argument("--outcome", nargs="+", default=[])
     parser.add_argument("--exclude_initiating", "--exclude-initiating", action="store_true")
     parser.add_argument("--select_policy", "--select-policy", action="store_true", help="Leave one participant out")
+    parser.add_argument(
+        "--sensitivity-grid", type=Path, help="CSV with one nominal control and a symmetric pair per parameter"
+    )
     parser.add_argument("--save_samples", "--save-samples", action="store_true")
     parser.add_argument("--no_plots", "--no-plots", action="store_true")
     return parser
@@ -81,6 +96,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         study = Study.prepare(pd.concat(_read(args), ignore_index=True))
         if args.export_stimulus:
+            if args.sensitivity_grid:
+                raise ValueError("Use --sensitivity-grid when scoring predictions")
+            if args.control or args.translate:
+                raise ValueError("Use --control or --translate when scoring predictions")
             study.export(args.export_stimulus)
             return 0
         policies = (
@@ -93,6 +112,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             policies,
             Path(args.plots_dir),
             reference=args.reference,
+            sensitivity_grid=pd.read_csv(args.sensitivity_grid, dtype={"policy": str}, keep_default_na=False)
+            if args.sensitivity_grid
+            else None,
+            controls=[
+                Control(name, source, float(lag) / 1000, float(tau) / 1000) for name, source, lag, tau in args.control
+            ],
+            translate=args.translate,
             delay_s=args.delay_ms / 1000,
             pose_delay_s=args.pose_delay_ms / 1000,
             warmup_s=args.warmup_ms / 1000,

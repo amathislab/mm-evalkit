@@ -6,6 +6,7 @@ from scipy.spatial.distance import pdist
 from scipy.spatial.transform import Rotation
 
 from ...datasets.gaze import GAZE, SESSION, TARGET, TRIAL
+from .controls import build_controls, lookup
 from .events import classify_gaze
 from .rollout import Study
 
@@ -71,16 +72,6 @@ def calibrate(study: Study) -> tuple[np.ndarray, pd.DataFrame]:
     return rays, pd.DataFrame(fits)
 
 
-def _lookup(episode, time, query, tolerance):
-    # A query never crosses an episode or uses future data. The tolerance
-    # accounts for rounding when subtracting absolute clock epochs.
-    out = np.empty(len(time), dtype=np.int64)
-    for rows in np.split(np.arange(len(time)), np.flatnonzero(np.diff(episode)) + 1):
-        indices = np.searchsorted(time[rows], query[rows] + tolerance[rows], side="right") - 1
-        out[rows] = np.where((indices >= 0) & (query[rows] <= time[rows[-1]] + tolerance[rows]), rows[0] + indices, -1)
-    return out
-
-
 def _alignment(study: Study, clock: str, shift_s: float):
     f = study.frames
     time = study.stimulus["time_s"]
@@ -101,7 +92,7 @@ def _alignment(study: Study, clock: str, shift_s: float):
     query = time + shift_s
     if clock == "offset":
         query = query + centered.to_numpy()
-    index = _lookup(study.stimulus["episode"], time, query, tolerance)
+    index = lookup(study.stimulus["episode"], time, query, tolerance)
     # Keep target labels tied to the original trial for timing sensitivity.
     trial = f.trial.to_numpy()
     usable = (index >= 0) & (trial[index] == trial)
@@ -120,6 +111,8 @@ def score_gaze(
     conditions=(),
     exclude_initiating=False,
     outcomes=(),
+    controls=(),
+    translate=False,
 ):
     """Return aligned per-sample errors, coverage and local calibration diagnostics."""
     if not predictions or set(predictions) & {"current", "delayed", "rotated"}:
@@ -129,16 +122,9 @@ def score_gaze(
     f = study.frames
     rays, fit = calibrate(study)
     stim = study.stimulus
-    time, episode, targets = stim["time_s"], stim["episode"], stim["target_head"]
+    time, targets = stim["time_s"], stim["target_head"]
     index, aligned, residual, tolerance = _alignment(study, clock, shift_s)
-    delayed = _lookup(episode, time, time - delay_s, tolerance)
-    refs = {"current": targets, "delayed": targets[delayed]}
-    if "head_to_world" in stim:
-        if pose_delay_s > delay_s:
-            raise ValueError("Pose delay exceeds target delay")
-        pose = stim["head_to_world"]
-        recent = _lookup(episode, time, time - pose_delay_s, tolerance)
-        refs["rotated"] = (pose[recent].transpose(0, 2, 1) @ pose[delayed] @ targets[delayed, :, None])[:, :, 0]
+    refs, ready = build_controls(stim, predictions, delay_s, pose_delay_s, tolerance, controls, translate)
     eligible = f.role.eq("test")
     for column, selected in [("initiating", exclude_initiating), ("outcome", bool(outcomes))]:
         if selected and (
@@ -160,7 +146,7 @@ def score_gaze(
         if unknown:
             raise ValueError(f"Unknown conditions: {sorted(unknown)}")
         eligible &= f.condition.isin(conditions)
-    eligible &= aligned & (time[index] >= warmup_s - tolerance) & (delayed[index] >= 0)
+    eligible &= aligned & (time[index] >= warmup_s - tolerance) & ready[index]
     keep = eligible & f.valid & f.fresh
     if not keep.any():
         raise ValueError("No common observations after eligibility, warmup and clock alignment")
@@ -190,12 +176,6 @@ def score_gaze(
     samples["target_yaw_deg"], samples["target_pitch_deg"] = _angles(targets[q])
     tables = []
     for name, directions in (predictions | refs).items():
-        if (
-            directions.shape != targets.shape
-            or not np.isfinite(directions).all()
-            or (np.linalg.norm(directions, axis=1) <= 1e-12).any()
-        ):
-            raise ValueError(f"Invalid predictions for {name}")
         prediction = _unit(directions[q])
         yaw, pitch = _angles(prediction)
         tables.append(

@@ -39,6 +39,24 @@ mm-evalkit evaluate gaze --input observations.csv --trajectory-path forward.npz 
 
 For multiple policies, replace `--trajectory-path` with `--policy-config-file policies.yaml`. Use the standard [policy format](README.md#define-policies). Each entry supplies a unique ID, label and path to one NPZ. Paths resolve from the working directory. The single rollout uses the ID `external`. Reserve `current`, `delayed` and `rotated` for the analytical controls. Choose the paired reference with `--reference` (default `delayed`).
 
+## Compare with simpler controllers
+
+Choose the comparison and delay settings before examining test errors. Run all policies and controls together. For example, this command uses the synthetic recording and policy from the example above.
+
+```bash
+mm-evalkit evaluate gaze --input observations.csv --trajectory-path forward.npz --reference external --control lag100 current 100 0 --control smooth delayed 0 40 --plots-dir comparisons
+```
+
+Each `--control ID SOURCE LAG_MS TAU_MS` adds a named comparison. The source can be any external policy ID, `current`, `delayed`, `rotated` when poses are present, or `translated` with `--translate`. Generated controls cannot depend on one another. Each ID must be unique. `LAG_MS` adds a pure delay to the source. The evaluator selects the latest available source frame at or before that query time. A delay shorter than the sampling interval can therefore select the previous frame. `TAU_MS` specifies an exponential filter time constant. Zero disables filtering.
+
+For a paired comparison of a controller and its ideal command, export the commanded directions in the same prediction format as the realized directions. Assign them the external IDs `command` and `response` in a policy YAML file. Use `--reference response --control lag20 command 20 0 --control smooth30 command 0 30`. The output includes the direct command, both variants and the response. Align command and response timestamps to the same event in each control interval. Controllers should derive all commands from stimuli alone.
+
+The filter starts at the first available unit direction in each episode. Each subsequent update blends the previous vector and the current unit direction. The previous vector receives weight `exp(−dt / tau)` for the actual elapsed frame time. The resulting direction is normalized for scoring. A zero vector has undefined direction and stops the comparison. Target changes, unscored history and missing tracker observations preserve filter state. All policies share the intersection of available source histories and eligible observations. Longer delays can reduce coverage. `protocol.json` records control sources, delays and time constants in seconds. `--select-policy` still selects among external policies only.
+
+Add `--translate` at scoring time for a stationary world target control. It requires metric targets, head rotations and world positions at every frame. The `translated` prediction reconstructs the target in world coordinates at the visual delay. It subtracts the eye midpoint at the pose delay and rotates the result into that head frame. Compare against `rotated` on the same trials to assess the effect of head displacement. Motion of the target in world coordinates can also affect this difference.
+
+Python callers can pass `controls=[Control("lag100", "current", delay_s=0.1), Control("smooth", "delayed", tau_s=0.04)]` to `compare_gaze`. Import both names from `mm_evalkit.workflows.gaze`. Set `translate=True` to include the stationary world target control.
+
 ## Recording formats
 
 Provide one or more files of the same format with `--input`. Use the same files in both commands. Each session needs a unique participant and session pair. Each episode needs a continuous frame clock. Each target presentation needs a unique trial ID within its episode. Give separate recordings different session labels.
@@ -127,3 +145,36 @@ print(fits[["participant", "method", "rate_hz", "test_mae_deg"]])
 For recorded data, filter `trials.csv` to the grid policies and the two prespecified conditions. Pass `split="condition", fit="practice", test="evaluation"` if these are the labels in the table. Each participant session needs both partitions. A trial can occur in only one partition. Each policy must cover every trial with the same sample count. Trial summaries cannot verify the identity of individual frames or detect prior training leakage.
 
 The `personalized` fit minimizes mean trial error in one session. The `held_out` fit first averages practice errors across trials within each remaining participant. Each participant then has equal weight. Ties use the first policy ID in alphabetical order. The output reports the selected parameters, the practice objective (`fit_mae_deg`), mean test error (`test_mae_deg`) and supporting counts. Estimates are restricted to the supplied grid.
+## Which parameters change the predicted trajectory?
+
+Use `--sensitivity-grid` to compare a reference policy with symmetric perturbations of each positive numeric parameter. The CSV below describes two gain perturbations and two time constant perturbations. Each ID needs its own prediction in the policy configuration. Additional comparison policies are allowed. Keep the stimulus, initial state, random seed and all other settings fixed.
+
+```csv
+policy,gain,time_s
+nominal,1,0.1
+lower_gain,0.95,0.1
+higher_gain,1.05,0.1
+shorter,1,0.095
+longer,1,0.105
+```
+
+```bash
+mm-evalkit evaluate gaze --input observations.csv --policy-config-file policies.yml --reference nominal --sensitivity-grid parameters.csv --plots-dir sensitivity
+```
+
+The scorer matches the participant, session, episode, trial and frame of each prediction. Each participant has equal weight. Trials receive equal weights within participants. Each frame has equal weight within its trial. The calculation maps each predicted ray to its angular displacement in the plane tangent to the reference ray. This preserves the direction of change across the yaw wrap. Antipodal predictions have an ambiguous direction of displacement.
+
+For each parameter with fractional step `h`, the sensitivity column is the difference between the positive and negative angular displacements divided by `2h`. The singular value decomposition uses all three spatial components of each tangent vector with square root observation weights. This [local sensitivity approach](https://doi.org/10.1038/s41598-021-96293-9) tests whether different parameter changes produce distinguishable patterns in the predicted output.
+
+| File | Interpretation |
+| --- | --- |
+| `sensitivity_parameters.csv` | `rms_deg` is the root mean square displacement across both perturbations. `sensitivity_deg` is the norm of the derivative with respect to a fractional change. Multiply by 0.01 for a local estimate at 1%. |
+| `sensitivity_design.csv` | Observation count, parameter count, relative tolerance, numerical rank and condition number. Rank counts singular values above the largest singular value times the tolerance (default 0.000001). Rank deficiency yields an infinite condition number. |
+| `sensitivity_spectrum.csv` | Singular values in decreasing order. Small values indicate weak responses to a parameter combination. |
+| `sensitivity_loadings.csv` | Right singular vector coefficients for each mode. Their overall sign is arbitrary. Repeated singular values permit several equivalent bases. |
+
+The asymmetry measure divides the norm of the sum of the two displacement vectors by the sum of their norms. Zero indicates equal and opposite changes. A value near one can indicate a nonlinear response. The value is undefined if both responses vanish. Repeat the sweep at a smaller step to check stability.
+
+The rank describes a local approximation for the tested stimuli and measured directions. Small responses can be difficult to estimate in noisy data even at full numerical rank. Estimate parameter recovery separately using repeated observations or synthetic noise with a justified measurement model. Changing the set of eligible frames changes the sensitivity calculation.
+
+Python callers can pass the parameter table as `sensitivity_grid` to `compare_gaze`. For a subset of trials, call `gaze_sensitivity(samples, grid, reference="nominal")` from `mm_evalkit.workflows.gaze.sensitivity` with the matched sample table. Use `rtol` to test the effect of a different numerical rank tolerance. The CLI records the grid in `protocol.json`. Saving individual samples is optional.
