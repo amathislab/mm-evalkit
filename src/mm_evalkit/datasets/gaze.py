@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation
 TARGET = ["target_x", "target_y", "target_z"]
 GAZE = ["gaze_x", "gaze_y", "gaze_z"]
 QUAT = ["head_qx", "head_qy", "head_qz", "head_qw"]
+POSITION = ["head_position_x", "head_position_y", "head_position_z"]
 SESSION = ["participant", "session"]
 EPISODE = [*SESSION, "episode"]
 TRIAL = [*EPISODE, "trial"]
@@ -23,6 +24,18 @@ def _flags(values: pd.Series) -> np.ndarray:
 def _unit(x: np.ndarray) -> np.ndarray:
     length = np.linalg.norm(x, axis=1, keepdims=True)
     return np.divide(x, length, out=np.full_like(x, np.nan), where=(length > 1e-12) & np.isfinite(length))
+
+
+def _positions(df: pd.DataFrame) -> np.ndarray:
+    """Require a complete head pose even on frames with missing gaze."""
+    if not set(QUAT) <= set(df):
+        raise ValueError("World positions require head quaternions")
+    if not set(POSITION) <= set(df):
+        raise ValueError("World positions require all three coordinates")
+    points = df[POSITION].to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(points).all():
+        raise ValueError("World positions must be finite on every frame")
+    return points
 
 
 def read_openxr_gaze(path: str | Path) -> pd.DataFrame:
@@ -52,6 +65,8 @@ def read_openxr_gaze(path: str | Path) -> pd.DataFrame:
         eyes = [_unit(project([f"{eye}_{a}" for a in "xyz"])) for eye in ("right", "left")]
         df["valid"] = _flags(df.right_valid) & _flags(df.left_valid)
         df[GAZE] = _unit(eyes[0] + eyes[1])
+    if any(c in df for c in POSITION):
+        df[POSITION] = _positions(df) @ basis.T
     if any(q in df for q in QUAT):
         pose = Rotation.from_quat(df[QUAT].to_numpy(dtype=float)).as_matrix()
         df[QUAT] = Rotation.from_matrix(basis @ pose @ basis.T).as_quat()
@@ -107,6 +122,8 @@ def normalize_gaze(rows: pd.DataFrame) -> pd.DataFrame:
         if not set(QUAT) <= set(df) or not np.isfinite(df[QUAT].to_numpy(dtype=float)).all():
             raise ValueError("Expected complete finite quaternions in xyzw order")
         df[QUAT] = Rotation.from_quat(df[QUAT].to_numpy(dtype=float)).as_quat()
+    if any(c in df for c in POSITION):
+        df[POSITION] = _positions(df)
     gaze = _unit(df[GAZE].to_numpy(dtype=float))
     df[GAZE] = gaze
     valid = _flags(df.valid)

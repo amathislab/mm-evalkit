@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial.transform import Rotation
 
-from ...datasets.gaze import EPISODE, QUAT, TARGET, normalize_gaze
+from ...datasets.gaze import EPISODE, POSITION, QUAT, TARGET, normalize_gaze
 
 
 @dataclass
@@ -42,6 +42,14 @@ class Study:
         }
         if set(QUAT) <= set(frames):
             arrays["head_to_world"] = Rotation.from_quat(frames[QUAT].to_numpy()).as_matrix().astype("<f8")
+        if set(POSITION) <= set(frames):
+            # Remove each world origin after splitting gaps and omitting calibration.
+            points = frames[POSITION]
+            with np.errstate(over="ignore"):
+                motion = (points - points.groupby(episode).transform("first")).to_numpy(dtype="<f8")
+            if not np.isfinite(motion).all():
+                raise ValueError("Relative world positions must be finite")
+            arrays["head_position_world"] = motion
         digest = hashlib.sha256(b"mm_evalkit.gaze.v1")
         for name, data in arrays.items():
             digest.update(name.encode("ascii"))

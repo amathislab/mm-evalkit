@@ -12,7 +12,7 @@ import pandas as pd
 from scipy.spatial.transform import Rotation
 
 from mm_evalkit.arrays import FloatArray
-from mm_evalkit.datasets.gaze import GAZE, QUAT, TARGET
+from mm_evalkit.datasets.gaze import GAZE, POSITION, QUAT, TARGET
 
 _XYZ = ("x", "y", "z")
 _BASIS = np.eye(3)[::-1]  # Unity right, up, forward to forward, up, right.
@@ -184,7 +184,9 @@ def _calibration_points(frames: pd.DataFrame, checks: pd.DataFrame, selection: t
     return result
 
 
-def read_unity_gaze(path: str | Path, *, session: str, calibration: tuple[str, int] | None = None) -> pd.DataFrame:
+def read_unity_gaze(
+    path: str | Path, *, session: str, calibration: tuple[str, int] | None = None, include_position: bool = False
+) -> pd.DataFrame:
     """Read one Unity export and label it with the supplied session ID.
 
     Each active frame retains application and tracker time in seconds. A new
@@ -197,6 +199,7 @@ def read_unity_gaze(path: str | Path, *, session: str, calibration: tuple[str, i
     Gaze is a unit direction. Target is the displacement from the midpoint
     between eye origins in metres. Both use head coordinates (forward, up,
     right). The xyzw quaternion rotates these axes into world coordinates.
+    Set include_position to retain the eye midpoint in world coordinates.
     """
     if not session.strip():
         raise ValueError("A nonempty session label is required.")
@@ -235,4 +238,6 @@ def read_unity_gaze(path: str | Path, *, session: str, calibration: tuple[str, i
     output[TARGET] = orientation.apply(target, inverse=True)[:, ::-1]
     rotation = Rotation.from_matrix(_BASIS @ orientation.as_matrix() @ _BASIS.T)
     output[QUAT] = rotation.as_quat()
+    if include_position:
+        output[POSITION] = center[:, ::-1]
     return output.reset_index(drop=True)

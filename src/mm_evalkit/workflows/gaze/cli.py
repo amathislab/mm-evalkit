@@ -24,6 +24,12 @@ def build_parser():
     parser.add_argument("--format", choices=["csv", "unity", "openxr", "gazebasevr"], default="csv")
     parser.add_argument("--session", help="Session label for a Unity archive")
     parser.add_argument("--calibration", nargs=2, metavar=("CHECK", "ATTEMPT"), help="Accepted Unity fixation check")
+    parser.add_argument(
+        "--include-position",
+        "--include_position",
+        action="store_true",
+        help="Include Unity eye midpoint motion in the stimulus",
+    )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--export_stimulus", "--export-stimulus", type=Path, help="Write stimulus NPZ and exit")
     source.add_argument("--trajectory_path", "--trajectory-path", type=Path, help="One policy NPZ")
@@ -51,7 +57,12 @@ def _read(args):
         if not args.session:
             raise ValueError("Unity recordings need a session label")
         calibration = (args.calibration[0], int(args.calibration[1])) if args.calibration else None
-        return [read_unity_gaze(path, session=args.session, calibration=calibration) for path in args.input]
+        return [
+            read_unity_gaze(path, session=args.session, calibration=calibration, include_position=args.include_position)
+            for path in args.input
+        ]
+    if args.include_position:
+        raise ValueError("--include-position applies to Unity archives")
     if args.session or args.calibration:
         raise ValueError("Session and check arguments apply to Unity archives")
     reader = read_gaze_csv

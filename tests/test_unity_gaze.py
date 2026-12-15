@@ -10,6 +10,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from mm_evalkit.datasets.unity_gaze import read_unity_gaze
+from mm_evalkit.workflows.gaze.cli import main
 
 
 @pytest.fixture
@@ -165,3 +166,33 @@ def test_rejects_calibration_overlap_with_test(tmp_path, recording):
     recording["gazecheck"].loc[1, ["start_s", "end_s"]] = 0.3
     with pytest.raises(ValueError, match="overlaps active trials"):
         read_unity_gaze(_write(tmp_path, recording), session="run", calibration=("grid", 2))
+
+
+def test_optional_unity_position_is_world_midpoint_and_export_is_relative(tmp_path, recording):
+    for eye in ("left", "right"):
+        recording["gaze"].loc[9, f"{eye}_origin_z_m"] = 4
+    path = _write(tmp_path, recording)
+    assert "head_position_x" not in read_unity_gaze(path, session="run")
+    exported = read_unity_gaze(path, session="run", include_position=True)
+    np.testing.assert_allclose(
+        exported[["head_position_x", "head_position_y", "head_position_z"]], [[3, 2, 1]] * 5 + [[4, 2, 1]]
+    )
+    out = tmp_path / "input.npz"
+    assert (
+        main(
+            [
+                "--format",
+                "unity",
+                "--session",
+                "run",
+                "--input",
+                str(path),
+                "--include-position",
+                "--export-stimulus",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    with np.load(out, allow_pickle=False) as data:
+        np.testing.assert_array_equal(data["head_position_world"], [[0, 0, 0]] * 5 + [[1, 0, 0]])

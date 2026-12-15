@@ -55,6 +55,7 @@ The default `--format csv` accepts one row per application frame. These fields a
 | `target_x`, `target_y`, `target_z` | Target displacement in metres from the eye midpoint. Axes are forward, up and right. Require positive forward distance. |
 | `gaze_x`, `gaze_y`, `gaze_z`, `valid` | Combined head relative direction and tracker validity (0 or 1). Directions are normalized. Zero and missing directions are invalid. |
 | `head_qx`, `head_qy`, `head_qz`, `head_qw` | Optional rotation from head to world, both in the same axis convention. Supply all four fields for every frame. |
+| `head_position_x`, `head_position_y`, `head_position_z` | Optional eye midpoint in world coordinates in metres. Supply all three coordinates and the head quaternion on every frame, including invalid gaze frames. |
 | `episode`, `condition`, `task` | Defaults are `0`, `all` and `step`. Tasks include `step`, `fixation`, `pursuit`, `vor` and `unknown`. |
 | `role` | `test` by default. Use `exclude` to preserve unscored history or `calibration` for independent fixation windows. |
 | `fresh` | Optional 0 or 1. A reader can mark an update cached before a block began. Repeated sample timestamps always count once. |
@@ -62,13 +63,13 @@ The default `--format csv` accepts one row per application frame. These fields a
 
 ### OpenXR view space
 
-Use `--format openxr` for a CSV with one row per distinct capture and one session per file. Replace the clock columns with integer `gaze_time_ns`. The reader subtracts the origin before converting to seconds. Use native view axes (right, up, back) for targets and gaze. Head orientation uses the same basis in both spaces. Provide either the combined gaze fields above or `left_x,left_y,left_z,left_valid,right_x,right_y,right_z,right_valid`. For two rays the reader requires both eyes and takes the normalized bisector. Use the device independent format for separately timed display frames.
+Use `--format openxr` for a CSV with one row per distinct capture and one session per file. Replace the clock columns with integer `gaze_time_ns`. The reader subtracts the origin before converting to seconds. Use native view axes (right, up, back) for targets and gaze. Head orientation uses the same basis in both spaces. Supply optional eye midpoint positions in world coordinates using the same right, up and back axes. Provide either the combined gaze fields above or `left_x,left_y,left_z,left_valid,right_x,right_y,right_z,right_valid`. For two rays the reader requires both eyes and takes the normalized bisector. Use the device independent format for separately timed display frames.
 
 ### Unity world recordings
 
 Use `--format unity --session visit1` for the supported ZIP layout. The reader needs one `unity/` directory with matching `frames_*.csv`, `gaze_*.csv`, `trials_*.csv` and `events_*.jsonl` members. It checks a supplied SHA256SUMS manifest for the files it reads. [The synthetic archive](tests/test_unity_gaze.py) illustrates the column names and events. Other Unity loggers can use the device independent format.
 
-Frame and gaze tables must agree on frame ID, application realtime and paired tracker time. The reader reconstructs a moving board from its centre and the latest placement yaw. The target comes from board offsets in metres. The inverse head rotation maps the combined ray and the displacement from the eye midpoint into the head frame. Both eye validity flags and confidence of at least 0.5 are required. First arrivals are identified before cutting active trials. Inactivity starts a new episode.
+Frame and gaze tables must agree on frame ID, application realtime and paired tracker time. The reader reconstructs a moving board from its centre and the latest placement yaw. The target comes from board offsets in metres. The inverse head rotation maps the combined ray and the displacement from the eye midpoint into the head frame. For translation, pass `--include-position` during both stimulus export and scoring. The Unity reader then retains the world midpoint of the two eye origins. Both eye validity flags and confidence of at least 0.5 are required. First arrivals are identified before cutting active trials. Inactivity starts a new episode.
 
 For an accepted fixation check, add `--calibration CHECK ATTEMPT` in both commands. The reader matches `gazecheck_*.csv` windows to simulation time. Check windows must already exclude settling. The reader keeps them separate from task episodes. Select task conditions for scoring with `--condition` and the recorded stage or stage/design labels.
 
@@ -78,7 +79,7 @@ Use `--format gazebasevr` for the original random saccade (RAN) and smooth pursu
 
 ## Model exchange
 
-The exported NPZ contains `episode` (zero based consecutive integer runs), `time_s` (seconds from each episode start), `target_head` (N × 3 metres), optional `head_to_world` (N × 3 × 3 proper rotations) and `stimulus_id` (a scalar SHA256 hex string). The digest covers the prefix `mm_evalkit.gaze.v1`, followed by each array name and its row major bytes in the order above, with little endian int64 episode IDs and float64 measurements. The model receives no gaze measurements, subject identifiers or outcomes. Head motion and timing can still be sensitive. Keep files local and observe the data provider's access conditions.
+The exported NPZ contains `episode` (zero based consecutive integer runs), `time_s` (seconds from each episode start), `target_head` (N × 3 metres), optional `head_to_world` (N × 3 × 3 proper rotations), optional `head_position_world` (N × 3 metres) and `stimulus_id` (a scalar SHA256 hex string). The digest covers the prefix `mm_evalkit.gaze.v1`, followed by each array name and its row major bytes in the order above, with little endian int64 episode IDs and float64 measurements. For position data, the exporter subtracts the first eye midpoint of each episode from all positions in that episode. The displacements retain world axes. The model receives no gaze directions, subject identifiers or outcomes. Head motion and timing can still be sensitive. Keep files local and observe the data provider's access conditions.
 
 Reset each policy at every new episode. The exporter splits application gaps above 250 ms. A causal predictor uses the current and past inputs at each frame. Return an NPZ with the original `episode`, `time_s` and `stimulus_id` plus finite nonzero `predicted_head` directions (N × 3) in forward, up and right coordinates. The scorer rejects altered frame order, mismatched stimuli and incomplete predictions. The digest checks input identity. Causal policy behaviour requires a separate check by the policy author.
 
@@ -99,3 +100,30 @@ The [movement classifier](src/mm_evalkit/workflows/gaze/events.py) labels candid
 `--select-policy` chooses the external policy with the lowest average trial error on all other participants and records each held out result in `held_out.csv`. Supply at least two policies and two participants. Use policies trained independently of the evaluation participants. This command evaluates policy selection. It cannot detect prior training leakage.
 
 Each run needs a new output directory. `protocol.json` records the settings. Calibration adds `calibration.csv` and `raw_summary.csv`. The default figures show policy errors, paired differences and the mean time course with observation support. `--save-samples` adds individual samples and a first trial plot. `--no-plots` disables figures. Protect the entire output directory as participant data.
+
+## Fit parameters on separate practice trials
+
+`fit_gaze_parameters` estimates a participant's parameters from a finite grid of precomputed policies. It also evaluates a shared setting for each held out participant. The shared fit excludes every session of that participant. Both methods score the same test trials.
+
+Define the grid and the practice and test conditions before comparing errors. Evaluate all candidates in one run so that each policy uses the same observations. Preserve the trial identifiers when combining sessions. The example uses two sessions from different participants, two candidate update rates and synthetic angular errors.
+
+```python
+import pandas as pd
+
+from mm_evalkit.workflows.gaze.fitting import fit_gaze_parameters
+
+grid = pd.DataFrame({"policy": ["low", "high"], "rate_hz": [2, 5]})
+trials = pd.DataFrame({
+    "participant": ["A", "A", "A", "A", "B", "B", "B", "B"],
+    "session": 1, "episode": [1, 1, 2, 2] * 2, "trial": 1,
+    "split": ["practice", "practice", "test", "test"] * 2,
+    "policy": ["low", "high"] * 4, "samples": 40,
+    "mae_deg": [1, 3, 2, 4, 4, 1, 3, 2],
+})
+fits = fit_gaze_parameters(trials, grid)
+print(fits[["participant", "method", "rate_hz", "test_mae_deg"]])
+```
+
+For recorded data, filter `trials.csv` to the grid policies and the two prespecified conditions. Pass `split="condition", fit="practice", test="evaluation"` if these are the labels in the table. Each participant session needs both partitions. A trial can occur in only one partition. Each policy must cover every trial with the same sample count. Trial summaries cannot verify the identity of individual frames or detect prior training leakage.
+
+The `personalized` fit minimizes mean trial error in one session. The `held_out` fit first averages practice errors across trials within each remaining participant. Each participant then has equal weight. Ties use the first policy ID in alphabetical order. The output reports the selected parameters, the practice objective (`fit_mae_deg`), mean test error (`test_mae_deg`) and supporting counts. Estimates are restricted to the supplied grid.

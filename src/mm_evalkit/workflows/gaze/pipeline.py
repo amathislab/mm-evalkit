@@ -113,6 +113,7 @@ def run_analysis(
     protocol = {
         "stimulus_id": study.stimulus["stimulus_id"].item(),
         "head_rotation": "head_to_world" in study.stimulus,
+        "head_translation": "head_position_world" in study.stimulus,
         "calibrated": bool(len(study.calibration)),
         "policies": [p.id for p in policies],
         "options": options,
