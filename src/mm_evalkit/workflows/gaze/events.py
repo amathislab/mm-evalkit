@@ -85,7 +85,7 @@ def classify_gaze(
     left, right = rows[:-1][keep], rows[1:][keep]
     dt, frame_dt = dt[keep], frame_dt[keep]
     task = frames.task.to_numpy()[right]
-    eye = frames[GAZE].to_numpy(dtype=float)
+    eye = frames[GAZE].to_numpy(dtype=float, copy=True)  # Rotation.apply rejects read-only arrays.
     target = frames[TARGET].to_numpy(dtype=float)
     target = target / np.linalg.norm(target, axis=1, keepdims=True)
     pose = Rotation.from_quat(frames[QUAT].to_numpy()) if set(QUAT) <= set(frames) else None

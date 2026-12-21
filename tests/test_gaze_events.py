@@ -97,6 +97,12 @@ def test_compensation_requires_pose_stabilization_and_a_corresponding_task():
     assert (classify_gaze(rows) == "unclassified").all()
 
 
+def test_copied_tables_with_poses_are_accepted():
+    rows = _frames()
+    rows[QUAT] = Rotation.identity(len(rows)).as_quat()
+    assert (classify_gaze(rows.copy())[1:] == "fixation_candidate").all()
+
+
 def test_weak_head_compensation_and_stationary_eyes_remain_unclassified():
     rows = _frames("vor")
     angle = rows.time_s.to_numpy() * 20
