@@ -63,6 +63,21 @@ Reported alongside each p-value:
   W-)``, in [-1, 1]: +1 means A exceeded B on every pair.
 * ``p_holm`` -- Holm-Bonferroni corrected within each (metric, axis) family, which is
   the set of comparisons a reader scans together.
+
+**Equivalence.** A non-significant difference test does not show that two conditions
+match. :func:`paired_equivalence` runs two one-sided signed-rank tests against a
+bound (TOST) and reports whether the paired differences lie inside it.
+
+* Schuirmann, D. J. (1987). A comparison of the two one-sided tests procedure and the
+  power approach for assessing the equivalence of average bioavailability. Journal of
+  Pharmacokinetics and Biopharmaceutics, 15, 657-680.
+  https://doi.org/10.1007/BF01068419
+* Lakens, D. (2017). Equivalence tests: a practical primer for t tests, correlations,
+  and meta-analyses. Social Psychological and Personality Science, 8, 355-362.
+  https://doi.org/10.1177/1948550617697177
+* Lakens, D., Scheel, A. M., & Isager, P. M. (2018). Equivalence testing for
+  psychological research: a tutorial. Advances in Methods and Practices in
+  Psychological Science, 1, 259-269. https://doi.org/10.1177/2515245918770963
 """
 
 from __future__ import annotations
@@ -190,6 +205,88 @@ def paired_wilcoxon(a, b):
         )
     result["note"] = "; ".join(notes)
     return result
+
+
+def informative_p(result) -> float:
+    """``p`` of a :func:`paired_wilcoxon` result, or NaN below :data:`MIN_INFORMATIVE_PAIRS` non-zero pairs.
+
+    Fewer non-zero pairs cannot reach a two-sided p below :data:`ALPHA`, and an
+    untestable p would still enlarge a Holm family.
+    """
+    return float(result["p"]) if result["n_nonzero"] >= MIN_INFORMATIVE_PAIRS else float("nan")
+
+
+def paired_equivalence(a, b, bound, *, alpha=ALPHA):
+    """Two one-sided Wilcoxon signed-rank tests of equivalence on ``d = a - b``.
+
+    The signed-rank test is a test of the pseudomedian of ``d``, the median of
+    its Walsh averages, which :func:`hodges_lehmann` estimates. The null hypothesis
+    is that the pseudomedian lies outside ``(-bound, bound)``. The lower test shifts
+    ``d`` by ``+bound`` and tests ``alternative="greater"``. The upper test shifts
+    ``d`` by ``-bound`` and tests ``alternative="less"``. ``p_tost`` is the larger of
+    the two p-values (Schuirmann 1987), and ``equivalent`` is ``p_tost < alpha``.
+    The construction follows ``TOSTER::wilcox_TOST`` (Lakens 2017; Lakens, Scheel &
+    Isager 2018). TOSTER uses the normal approximation with a continuity
+    correction. SciPy uses the exact null distribution for up to 50 pairs without
+    ties, so the p-values differ at small n. The smallest one-sided p of ``n``
+    pairs is ``2 ** -n``.
+
+    The bound is a smallest effect size of interest in the units of the metric. It
+    is a choice that changes the conclusion, so the caller must justify it. A bound
+    estimated from the tested pairs themselves invalidates the test; estimate it
+    from independent data.
+
+    Pairs with a non-finite value are dropped as in :func:`paired_wilcoxon`. The
+    p-values are NaN and ``equivalent`` is ``False`` when fewer than two pairs remain,
+    when ``bound`` is not finite and positive, or when either one-sided p-value is
+    undefined.
+    """
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    if a.shape != b.shape:
+        raise ValueError(f"paired samples must have the same shape, got {a.shape} and {b.shape}")
+    keep = np.isfinite(a) & np.isfinite(b)
+    diff = a[keep] - b[keep]
+    result = {
+        "n": int(diff.size),
+        "bound": float(bound),
+        "p_lower": np.nan,
+        "p_upper": np.nan,
+        "p_tost": np.nan,
+        "equivalent": False,
+    }
+    if diff.size < 2 or not (np.isfinite(bound) and bound > 0):
+        return result
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            p_lower = float(wilcoxon(diff + bound, zero_method="wilcox", alternative="greater").pvalue)
+            p_upper = float(wilcoxon(diff - bound, zero_method="wilcox", alternative="less").pvalue)
+    except ValueError:
+        return result
+    result["p_lower"], result["p_upper"] = p_lower, p_upper
+    # np.max propagates NaN. Python's max(p, nan) returns p and would declare equivalence.
+    result["p_tost"] = float(np.max([p_lower, p_upper]))
+    result["equivalent"] = bool(result["p_tost"] < alpha)
+    return result
+
+
+def hodges_lehmann(a, b) -> float:
+    """Hodges-Lehmann estimate of the paired difference ``a - b``: the median of the Walsh averages.
+
+    This is the location that the signed-rank test targets. Pairs with a
+    non-finite value are dropped; NaN when none remain.
+    """
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    if a.shape != b.shape:
+        raise ValueError(f"paired samples must have the same shape, got {a.shape} and {b.shape}")
+    keep = np.isfinite(a) & np.isfinite(b)
+    diff = a[keep] - b[keep]
+    if diff.size == 0:
+        return float("nan")
+    i, j = np.triu_indices(diff.size)
+    return float(np.median((diff[i] + diff[j]) / 2.0))
 
 
 def _shared_unit_indices(a: MetricSamples, b: MetricSamples):

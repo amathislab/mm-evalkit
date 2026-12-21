@@ -14,7 +14,10 @@ from mm_evalkit.stats.wilcoxon import (
     MetricSamples,
     compare_per_channel,
     compare_samples,
+    hodges_lehmann,
     holm_correction,
+    informative_p,
+    paired_equivalence,
     paired_wilcoxon,
     wilcoxon_table,
 )
@@ -200,3 +203,82 @@ def test_wilcoxon_table_skips_comparisons_whose_condition_is_absent():
     )
     assert table.empty
     assert channel_table.empty
+
+
+# --------------------------------------------------------------------------------------
+# Equivalence (TOST)
+# --------------------------------------------------------------------------------------
+
+
+def test_paired_equivalence_accepts_a_tiny_shift_inside_a_wide_bound():
+    rng = np.random.default_rng(0)
+    b = rng.normal(size=20)
+    a = b + 0.01 + 0.05 * rng.normal(size=20)
+    result = paired_equivalence(a, b, bound=0.5)
+    assert result["equivalent"]
+    assert result["p_tost"] == max(result["p_lower"], result["p_upper"])
+    assert result["p_tost"] < 0.05
+    assert result["n"] == 20
+    assert result["bound"] == 0.5
+
+
+def test_paired_equivalence_rejects_a_large_shift():
+    rng = np.random.default_rng(0)
+    b = rng.normal(size=20)
+    a = b + 2.0 + 0.05 * rng.normal(size=20)
+    result = paired_equivalence(a, b, bound=0.5)
+    assert not result["equivalent"]
+    assert result["p_upper"] > 0.5
+    assert result["p_lower"] < 0.05
+
+
+def test_paired_equivalence_matches_scipy_one_sided_tests():
+    from scipy.stats import wilcoxon
+
+    d = np.array([0.1, -0.2, 0.05, 0.3, -0.1, 0.15, 0.02, -0.04])
+    result = paired_equivalence(d, np.zeros_like(d), bound=0.6)
+    assert result["p_lower"] == pytest.approx(wilcoxon(d + 0.6, alternative="greater").pvalue)
+    assert result["p_upper"] == pytest.approx(wilcoxon(d - 0.6, alternative="less").pvalue)
+
+
+def test_paired_equivalence_drops_non_finite_pairs_and_handles_degenerate_input():
+    a = np.array([0.1, np.nan, 0.0, 0.1, -0.1, 0.05, 0.02, 0.01])
+    b = np.zeros(8)
+    assert paired_equivalence(a, b, bound=1.0)["n"] == 7
+    for bound in (0.0, -1.0, np.nan, np.inf):
+        result = paired_equivalence(a, b, bound=bound)
+        assert not result["equivalent"]
+        assert np.isnan(result["p_tost"])
+    one = paired_equivalence([0.1, np.nan], [0.0, 0.0], bound=1.0)
+    assert one["n"] == 1
+    assert np.isnan(one["p_lower"]) and np.isnan(one["p_upper"]) and not one["equivalent"]
+    assert paired_equivalence([], [], bound=1.0)["n"] == 0
+    with pytest.raises(ValueError, match="same shape"):
+        paired_equivalence([1.0], [1.0, 2.0], bound=1.0)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_paired_equivalence_is_not_declared_when_one_side_is_undefined(sign):
+    # Every difference sits on the bound, so one shifted sample is all zeros. With
+    # 20 pairs SciPy returns NaN for that side, and max(p, nan) in plain Python
+    # would return the other side's p of 4e-6.
+    a = np.arange(20, dtype=float) + sign * 0.5
+    b = np.arange(20, dtype=float)
+    result = paired_equivalence(a, b, 0.5)
+    assert np.isnan(result["p_upper" if sign > 0 else "p_lower"])
+    assert np.isnan(result["p_tost"])
+    assert not result["equivalent"]
+
+
+def test_hodges_lehmann_is_the_median_of_the_walsh_averages():
+    # Walsh averages of [1, 2, 10]: 1, 1.5, 5.5, 2, 6, 10.
+    assert hodges_lehmann([1.0, 2.0, 10.0], [0.0, 0.0, 0.0]) == pytest.approx(3.75)
+    assert hodges_lehmann([1.0, np.nan], [0.0, 0.0]) == pytest.approx(1.0)
+    assert np.isnan(hodges_lehmann([np.nan], [0.0]))
+
+
+def test_informative_p_is_nan_below_six_nonzero_pairs():
+    small = paired_wilcoxon([1.0, 2.0, 3.0, 4.0, 5.0], [0.0] * 5)
+    large = paired_wilcoxon([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [0.0] * 6)
+    assert np.isnan(informative_p(small))
+    assert informative_p(large) == pytest.approx(large["p"])

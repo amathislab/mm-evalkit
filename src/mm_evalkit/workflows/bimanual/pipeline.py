@@ -15,6 +15,7 @@ from .models import (
     MuscleGroup,
     PolicyAnalysis,
 )
+from .motor_control import write_motor_control_metrics
 from .muscles import build_muscle_groups, load_muscle_names
 from .references import merge_real_records
 from .reporting import save_run_manifest, save_trial_exclusions
@@ -401,6 +402,12 @@ def run_analysis(options: AnalysisConfig) -> int:
         groups,
         joint_labels,
     )
+
+    try:
+        primary_selection = _select_joints(joint_names, options.arm, False)[0]
+    except ValueError:
+        primary_selection = []
+    write_motor_control_metrics(results, policies, groups, primary_selection, options.plots_dir)
 
     print(f"\nDone. Figures in {options.plots_dir}")
     for policy in policies:
