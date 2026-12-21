@@ -12,12 +12,21 @@ import pandas as pd
 
 time = np.arange(150) / 75
 side = (time >= 1).astype(float)
-pd.DataFrame({
-    "participant": "example", "session": "one", "trial": side.astype(int),
-    "time_s": time, "valid": 1,
-    "target_x": 1, "target_y": 0, "target_z": 0.2 * side,
-    "gaze_x": 1, "gaze_y": 0, "gaze_z": 0.2 * (time >= 1.2),
-}).to_csv("observations.csv", index=False)
+pd.DataFrame(
+    {
+        "participant": "example",
+        "session": "one",
+        "trial": side.astype(int),
+        "time_s": time,
+        "valid": 1,
+        "target_x": 1,
+        "target_y": 0,
+        "target_z": 0.2 * side,
+        "gaze_x": 1,
+        "gaze_y": 0,
+        "gaze_z": 0.2 * (time >= 1.2),
+    }
+).to_csv("observations.csv", index=False)
 ```
 
 ```bash
@@ -29,7 +38,7 @@ import numpy as np
 
 with np.load("stimulus.npz", allow_pickle=False) as data:
     keys = {key: data[key] for key in ("episode", "time_s", "stimulus_id")}
-    predicted = np.tile([1., 0., 0.], (len(data["time_s"]), 1))
+    predicted = np.tile([1.0, 0.0, 0.0], (len(data["time_s"]), 1))
 np.savez("forward.npz", **keys, predicted_head=predicted)
 ```
 
@@ -131,13 +140,18 @@ import pandas as pd
 from mm_evalkit.workflows.gaze.fitting import fit_gaze_parameters
 
 grid = pd.DataFrame({"policy": ["low", "high"], "rate_hz": [2, 5]})
-trials = pd.DataFrame({
-    "participant": ["A", "A", "A", "A", "B", "B", "B", "B"],
-    "session": 1, "episode": [1, 1, 2, 2] * 2, "trial": 1,
-    "split": ["practice", "practice", "test", "test"] * 2,
-    "policy": ["low", "high"] * 4, "samples": 40,
-    "mae_deg": [1, 3, 2, 4, 4, 1, 3, 2],
-})
+trials = pd.DataFrame(
+    {
+        "participant": ["A", "A", "A", "A", "B", "B", "B", "B"],
+        "session": 1,
+        "episode": [1, 1, 2, 2] * 2,
+        "trial": 1,
+        "split": ["practice", "practice", "test", "test"] * 2,
+        "policy": ["low", "high"] * 4,
+        "samples": 40,
+        "mae_deg": [1, 3, 2, 4, 4, 1, 3, 2],
+    }
+)
 fits = fit_gaze_parameters(trials, grid)
 print(fits[["participant", "method", "rate_hz", "test_mae_deg"]])
 ```
@@ -145,6 +159,7 @@ print(fits[["participant", "method", "rate_hz", "test_mae_deg"]])
 For recorded data, filter `trials.csv` to the grid policies and the two prespecified conditions. Pass `split="condition", fit="practice", test="evaluation"` if these are the labels in the table. Each participant session needs both partitions. A trial can occur in only one partition. Each policy must cover every trial with the same sample count. Trial summaries cannot verify the identity of individual frames or detect prior training leakage.
 
 The `personalized` fit minimizes mean trial error in one session. The `held_out` fit first averages practice errors across trials within each remaining participant. Each participant then has equal weight. Ties use the first policy ID in alphabetical order. The output reports the selected parameters, the practice objective (`fit_mae_deg`), mean test error (`test_mae_deg`) and supporting counts. Estimates are restricted to the supplied grid.
+
 ## Which parameters change the predicted trajectory?
 
 Use `--sensitivity-grid` to compare a reference policy with symmetric perturbations of each positive numeric parameter. The CSV below describes two gain perturbations and two time constant perturbations. Each ID needs its own prediction in the policy configuration. Additional comparison policies are allowed. Keep the stimulus, initial state, random seed and all other settings fixed.
