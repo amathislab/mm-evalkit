@@ -44,6 +44,10 @@ render = [
   "imageio-ffmpeg>=0.6",
   "opencv-python>=4.10",
 ]
+# Discrete Fréchet and DTW trajectory distances in mm_evalkit.stats.trajectory.
+analysis = [
+  "tslearn>=0.7",
+]
 dev = [
   "build>=1.2",
   "imageio-ffmpeg>=0.6",
@@ -51,6 +55,7 @@ dev = [
   "pre-commit>=3.8,<4",
   "pytest>=8",
   "ruff>=0.9",
+  "tslearn>=0.7",
 ]
 
 [project.urls]
