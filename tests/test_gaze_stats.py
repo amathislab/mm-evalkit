@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import ttest_1samp
 
 from mm_evalkit.stats.gaze import summarize_gaze
 
@@ -33,8 +34,8 @@ def test_weighting_reverses_ranking_with_equal_participant_contributions(trials)
     assert (cohort["participants"] == 2).all()
     summary = cohort.set_index(["policy", "weighting"])
     columns = ["mae_deg", "delta_deg", "lower_deg", "upper_deg"]
-    np.testing.assert_allclose(summary.loc[("model", "trial"), columns], [6.5, 0.5, 0, 1])
-    np.testing.assert_allclose(summary.loc[("model", "sample"), columns], [5.3, -0.7, -1.4, 0])
+    np.testing.assert_allclose(summary.loc[("model", "trial"), columns], [6.5, 0.5, -5.853102, 6.853102])
+    np.testing.assert_allclose(summary.loc[("model", "sample"), columns], [5.3, -0.7, -9.594343, 8.194343])
     np.testing.assert_allclose(summary.loc["ref", columns[1:]], 0)
 
 
@@ -45,13 +46,18 @@ def test_single_participant_has_no_interval(trials):
     assert cohort["delta_deg"].notna().all()
 
 
-def test_bootstrap_is_reproducible_after_shuffling(trials):
+def test_intervals_match_the_paired_t_test_in_any_row_order(trials):
     person = trials[trials["participant"] == "A"]
     data = pd.concat([person.assign(participant=i, mae_deg=person["mae_deg"] * i) for i in range(12)])
-    expected = summarize_gaze(data, reference="ref", seed=19)
-    actual = summarize_gaze(data.sample(frac=1, random_state=42), reference="ref", seed=19)
+    expected = summarize_gaze(data, reference="ref")
+    actual = summarize_gaze(data.sample(frac=1, random_state=42), reference="ref")
     for left, right in zip(expected, actual, strict=True):
         pd.testing.assert_frame_equal(left, right)
+    people, cohort = expected
+    deltas = people.query("policy == 'model' and weighting == 'trial'")["delta_deg"]
+    interval = ttest_1samp(deltas, 0).confidence_interval(0.95)
+    row = cohort.set_index(["policy", "weighting"]).loc[("model", "trial")]
+    np.testing.assert_allclose(row[["lower_deg", "upper_deg"]].astype(float), [interval.low, interval.high])
 
 
 @pytest.mark.parametrize("column", ["participant", "session", "episode", "trial", "samples"])

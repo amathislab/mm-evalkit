@@ -2,7 +2,7 @@
 
 import numpy as np
 import pandas as pd
-from scipy.stats import bootstrap
+from scipy.stats import t
 
 _TRIAL = ["participant", "session", "episode", "trial"]
 
@@ -33,14 +33,14 @@ def _paired_errors(trials: pd.DataFrame, reference: str) -> pd.DataFrame:
     return paired.astype(float)
 
 
-def summarize_gaze(trials: pd.DataFrame, *, reference: str, seed: int = 0) -> tuple[pd.DataFrame, pd.DataFrame]:
+def summarize_gaze(trials: pd.DataFrame, *, reference: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return participant and cohort summaries of mean absolute angular error.
 
     Compute each trial mean on the same observations across policies before
     calling this function. Each participant contributes equally to the cohort.
     Within participants, weight trials equally or by their retained samples.
-    Negative deltas indicate lower error than the reference. The 95% percentile
-    intervals use 2,000 bootstrap resamples of paired participant differences.
+    Negative deltas indicate lower error than the reference. The 95% t intervals
+    use the paired participant differences. They are undefined for one participant.
     """
     paired = _paired_errors(trials, reference)
     rows = []
@@ -67,19 +67,8 @@ def summarize_gaze(trials: pd.DataFrame, *, reference: str, seed: int = 0) -> tu
     cohort = people.groupby(groups).agg(
         participants=("participant", "size"), mae_deg=("mae_deg", "mean"), delta_deg=("delta_deg", "mean")
     )
-    # Resample the same participant rows for every policy and weighting.
     deltas = people.pivot(index="participant", columns=groups, values="delta_deg").reindex(columns=cohort.index)
-    if len(deltas) == 1:
-        cohort[["lower_deg", "upper_deg"]] = np.nan
-    else:
-        interval = bootstrap(
-            (deltas.to_numpy(),),
-            np.mean,
-            axis=0,
-            n_resamples=2000,
-            batch=128,
-            method="percentile",
-            random_state=np.random.default_rng(seed),
-        ).confidence_interval
-        cohort["lower_deg"], cohort["upper_deg"] = interval
+    margin = t.ppf(0.975, len(deltas) - 1) * deltas.sem()
+    cohort["lower_deg"] = cohort["delta_deg"] - margin
+    cohort["upper_deg"] = cohort["delta_deg"] + margin
     return people, cohort.reset_index()

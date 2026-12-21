@@ -122,7 +122,7 @@ The [movement classifier](src/mm_evalkit/workflows/gaze/events.py) labels candid
 
 ## Local reports
 
-`trials.csv` reports great circle errors in degrees. `coverage.csv` records counts and timing residuals. `participants.csv` and `summary.csv` show equal trial and sample weighting within each participant. Each participant contributes equally to cohort means. Paired differences use the selected reference. The 95% percentile intervals resample participants 2,000 times with seed zero. A single participant receives no interval. `event.csv` and `condition.csv` report conditional agreement and coverage.
+`trials.csv` reports great circle errors in degrees. `coverage.csv` records counts and timing residuals. `participants.csv` and `summary.csv` show equal trial and sample weighting within each participant. Each participant contributes equally to cohort means. Paired differences use the selected reference. The 95% t intervals use the paired participant differences. A single participant receives no interval. `event.csv` and `condition.csv` report conditional agreement and coverage.
 
 `--select-policy` chooses the external policy with the lowest average trial error on all other participants and records each held out result in `held_out.csv`. Supply at least two policies and two participants. Use policies trained independently of the evaluation participants. This command evaluates policy selection. It cannot detect prior training leakage.
 
