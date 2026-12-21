@@ -6,6 +6,9 @@ from scipy.spatial.transform import Rotation
 
 from ...datasets.gaze import GAZE, QUAT, TARGET, TRIAL
 
+# Seconds. A clock with an epoch of 1.7e9 s resolves 0.24 microseconds.
+_ROUNDING_S = 1e-6
+
 
 def _speed(start, end, dt):
     """Great circle speed of unit vectors in degrees per second."""
@@ -32,15 +35,22 @@ def classify_gaze(
     Invalid measurements and trial changes interrupt detection. Cached samples
     remain unclassified between consecutive fresh measurements.
 
-    Default speeds are in degrees per second. A saccade candidate requires at
-    least 100 in both eye and gaze speed. All other candidates require at least
-    two consecutive intervals spanning 100 ms. Fixations require gaze below 20
-    and target speed at most 2 during a step or fixation task. Pursuit requires
-    eye, gaze and target speeds of at least 5 and agreement of directional
-    velocities within 35% of target speed. Head compensation requires a VOR task,
-    a stable target and eye and head speeds of at least 5. Residual gaze speed
-    must stay below 20 and within 35% of the expected drift from head rotation.
-    These thresholds describe motion and require calibration for each protocol.
+    Speeds are in degrees per second. A saccade candidate compares consecutive
+    samples. All other speeds describe the displacement over min_duration_s around
+    an interval, because tracker noise dominates the speed between samples a few
+    milliseconds apart. Gaps and saccades bound this window. Target jumps at
+    saccade speed bound it in all tasks except pursuit. Slower motion can move an
+    event border by up to one window and hide an event shorter than two windows.
+
+    By default, a saccade candidate requires at least 100 in both eye and gaze
+    speed. All other candidates require at least two consecutive intervals
+    spanning 100 ms. Fixations require gaze below 20 and target speed at most 2
+    during a step or fixation task. Pursuit requires eye, gaze and target speeds of
+    at least 5 and agreement of directional velocities within 35% of target speed.
+    Head compensation requires a VOR task, a stable target and eye and head speeds
+    of at least 5. Residual gaze speed must stay below 20 and within 35% of the
+    expected drift from head rotation. These thresholds describe motion and require
+    calibration for each protocol.
     """
     settings = [saccade_dps, fixation_dps, static_dps, motion_dps, max_relative_error, min_duration_s, max_gap_s]
     if not np.isfinite(settings).all() or not (
@@ -66,8 +76,8 @@ def classify_gaze(
         (np.diff(segment[rows]) == 0)
         & (dt > 0)
         & (frame_dt > 0)
-        & (dt <= max_gap_s + 1e-9)
-        & (frame_dt <= max_gap_s + 1e-9)
+        & (dt <= max_gap_s + _ROUNDING_S)
+        & (frame_dt <= max_gap_s + _ROUNDING_S)
     )
     if not keep.any():
         return labels
@@ -84,11 +94,26 @@ def classify_gaze(
         gaze = pose.apply(eye)
         target = pose.apply(target)
 
-    eye_speed = _speed(eye[left], eye[right], dt)
-    gaze_speed = _speed(gaze[left], gaze[right], dt) if pose is not None else eye_speed
-    target_speed = _speed(target[left], target[right], frame_dt)
-    fast = (eye_speed >= saccade_dps) & (gaze_speed >= saccade_dps)
+    fast = (_speed(eye[left], eye[right], dt) >= saccade_dps) & (_speed(gaze[left], gaze[right], dt) >= saccade_dps)
     labels[right[fast]] = "saccade_candidate"
+
+    # Center a window on each interval and shift it into the run between two jumps.
+    # A pursuit target moves in steps if the display is slower than the tracker.
+    jump = fast | ((task != "pursuit") & (_speed(target[left], target[right], frame_dt) >= saccade_dps))
+    start, end = left.copy(), right.copy()
+    for run in np.split(np.arange(len(right)), np.flatnonzero((right[:-1] != left[1:]) | jump[:-1] | jump[1:]) + 1):
+        points = np.append(left[run], right[run[-1]])
+        time = sample[points] - sample[points[0]]
+        if time[-1] + _ROUNDING_S < min_duration_s:
+            continue
+        begin = np.clip((time[:-1] + time[1:] - min_duration_s) / 2, 0, time[-1] - min_duration_s)
+        start[run] = points[np.searchsorted(time, begin + _ROUNDING_S, side="right") - 1]
+        end[run] = points[np.searchsorted(time, begin + min_duration_s - _ROUNDING_S)]
+    dt, frame_dt = sample[end] - sample[start], clock[end] - clock[start]
+
+    eye_speed = _speed(eye[start], eye[end], dt)
+    gaze_speed = _speed(gaze[start], gaze[end], dt) if pose is not None else eye_speed
+    target_speed = _speed(target[start], target[end], frame_dt)
     stable = (gaze_speed < fixation_dps) & (target_speed <= static_dps)
     labels[right[stable & np.isin(task, ["step", "fixation"])]] = "fixation_candidate"
 
@@ -103,19 +128,19 @@ def classify_gaze(
         & (target_speed < saccade_dps)
     )
     if tracking.any():
-        i, j = left[tracking], right[tracking]
+        i, j = start[tracking], end[tracking]
         observed = (gaze[j] - gaze[i]) / dt[tracking, None]
         expected = (target[j] - target[i]) / frame_dt[tracking, None]
         matches = np.linalg.norm(observed - expected, axis=1) <= max_relative_error * np.linalg.norm(expected, axis=1)
-        labels[j[matches]] = "pursuit_candidate"
+        labels[right[tracking][matches]] = "pursuit_candidate"
 
     compensating = (task == "vor") & stable & (eye_speed >= motion_dps)
     if pose is not None and compensating.any():
-        i, j = left[compensating], right[compensating]
+        i, j = start[compensating], end[compensating]
         # Predict the drift if the eye kept its previous direction in the head.
         drift = _speed(gaze[i], pose[j].apply(eye[i]), frame_dt[compensating])
         matches = (drift >= motion_dps) & (gaze_speed[compensating] <= max_relative_error * drift)
-        labels[j[matches]] = "head_compensation_candidate"
+        labels[right[compensating][matches]] = "head_compensation_candidate"
 
     # Test elapsed time across contiguous runs, including the first interval.
     states = labels[right]
@@ -123,6 +148,6 @@ def classify_gaze(
     edges = np.r_[0, np.flatnonzero(breaks) + 1, len(right)]
     counts = np.diff(edges)
     durations = sample[right[edges[1:] - 1]] - sample[left[edges[:-1]]]
-    short = np.repeat((counts < 2) | (durations + 1e-9 < min_duration_s), counts)
+    short = np.repeat((counts < 2) | (durations + _ROUNDING_S < min_duration_s), counts)
     labels[right[short & ~fast]] = "unclassified"
     return labels
