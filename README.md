@@ -42,17 +42,17 @@ newer:
 python -m pip install mm-evalkit
 ```
 
-Synchronized visualization requires the `render` extra:
-
-```bash
-python -m pip install 'mm-evalkit[render]'
-```
-
 Discrete Fréchet and Dynamic Time Warping trajectory distances
 (`mm_evalkit.stats.trajectory`) require the `analysis` extra:
 
 ```bash
 python -m pip install 'mm-evalkit[analysis]'
+```
+
+Synchronized visualization requires the `render` extra:
+
+```bash
+python -m pip install 'mm-evalkit[render]'
 ```
 
 ## Configure data paths

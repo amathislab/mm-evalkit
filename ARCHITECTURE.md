@@ -103,9 +103,9 @@ mm_evalkit/
 │   ├── ultra_mocap.py          # preprocessed sEMG records
 │   └── motion_sets.py          # ordered trajectory identities
 ├── stats/
+│   ├── trajectory.py           # Fréchet, DTW and rollout trajectory distances
 │   ├── rsa.py                  # representational similarity
 │   ├── wilcoxon.py             # paired tests and Holm correction
-│   ├── trajectory.py           # Fréchet, DTW and rollout trajectory distances
 │   └── report.py               # statistical figures
 ├── rendering/
 │   ├── models.py               # RenderClip and shared records
