@@ -2,7 +2,6 @@
 
 import builtins
 import csv
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,23 +11,10 @@ from mm_evalkit.workflows.gait import fatigue
 from mm_evalkit.workflows.gait.channels import muscle_names_myo
 from mm_evalkit.workflows.gait.state import GaitChannels
 
-from .conftest import make_analysis, make_cohort, make_run
+from .conftest import DT, make_analysis, make_cohort, make_run, write_rollout
 
 GAIT_MUSCLES = ("soleus_r", "tibant_r")
 SUBJECTS = [51, 52]
-DT = 0.01
-
-
-def _write_rollout(path: Path, levels: dict, frames: dict[int, int]) -> Path:
-    """One episode per level: a constant, a series over frames, or a (frames, muscles) array."""
-    arrays = {"dt": np.array(DT)}
-    for episode, level in levels.items():
-        values = np.asarray(level, dtype=float)
-        if values.ndim < 2:
-            values = np.broadcast_to(values.reshape(-1, 1), (frames[episode], len(muscle_names_myo)))
-        arrays[f"episode_{episode}_muscle_activations"] = values
-    np.savez(path, **arrays)
-    return path
 
 
 def _analysis(tmp_path, levels, frames=None):
@@ -37,7 +23,7 @@ def _analysis(tmp_path, levels, frames=None):
     run.policy = PolicySpec(
         id="policy",
         label="policy",
-        trajectory_path=_write_rollout(tmp_path / "rollout.npz", levels, frames),
+        trajectory_path=write_rollout(tmp_path / "rollout.npz", levels, frames),
         color="#2a78d6",
     )
     run.episode_gait_records = [

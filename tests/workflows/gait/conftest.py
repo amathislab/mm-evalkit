@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from mm_evalkit.policies import PolicySpec
+from mm_evalkit.workflows.gait.channels import muscle_names_myo
 from mm_evalkit.workflows.gait.config import FullBodyConfig
 from mm_evalkit.workflows.gait.loading import build_style
 from mm_evalkit.workflows.gait.state import (
@@ -25,6 +26,7 @@ from mm_evalkit.workflows.gait.state import (
 JOINTS = ["hip", "knee", "ankle"]
 MUSCLES = ["m1", "m2", "m3", "m4"]
 SUBJECTS = [51, 52, 53, 54, 55, 56, 57, 58]
+DT = 0.01
 
 
 def policy_spec(label: str) -> PolicySpec:
@@ -35,6 +37,18 @@ def policy_spec(label: str) -> PolicySpec:
         trajectory_path=Path("unused-rollout.npz"),
         color="#2a78d6",
     )
+
+
+def write_rollout(path: Path, levels: dict, frames: dict[int, int]) -> Path:
+    """One episode per level: a constant, a series over frames, or a (frames, muscles) array."""
+    arrays = {"dt": np.array(DT)}
+    for episode, level in levels.items():
+        values = np.asarray(level, dtype=float)
+        if values.ndim < 2:
+            values = np.broadcast_to(values.reshape(-1, 1), (frames[episode], len(muscle_names_myo)))
+        arrays[f"episode_{episode}_muscle_activations"] = values
+    np.savez(path, **arrays)
+    return path
 
 
 def make_channels(joints=JOINTS, muscles=MUSCLES) -> GaitChannels:

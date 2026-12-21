@@ -5,6 +5,9 @@ modules, which read the widest slice of the analysis state. This drives the
 whole pipeline once so a record a figure consumes cannot silently go missing.
 """
 
+import dataclasses
+import importlib.util
+
 import matplotlib
 import numpy as np
 
@@ -16,7 +19,7 @@ from mm_evalkit.workflows.gait.kinetics_data import select_kinetics_subset
 from mm_evalkit.workflows.gait.metrics import compute_rsm
 from mm_evalkit.workflows.gait.state import KineticsCohort, KineticsCycles, PolicyProfiles
 
-from .conftest import JOINTS, MUSCLES, make_analysis, make_cohort, make_run
+from .conftest import JOINTS, MUSCLES, make_analysis, make_cohort, make_run, write_rollout
 
 # Seven subjects: the distribution tests need at least seven.
 SUBJECTS = [51, 52, 53, 54, 55, 56, 57]
@@ -55,6 +58,10 @@ def _analysis(tmp_path):
     for index, offset in enumerate((0.0, 2.0)):
         run = make_run(f"policy {index}")
         run.profiles = _profiles(rng, offset)
+        # The fatigue stage reads the activations from the rollout file.
+        rollout = write_rollout(tmp_path / f"rollout_{index}.npz", {0: 0.5}, {0: 50})
+        run.policy = dataclasses.replace(run.policy, trajectory_path=rollout)
+        run.episode_gait_records = [{"episode": 0, "subject_id": SUBJECTS[0], "reason": "ok", "gait_indexes": []}]
         runs.append(run)
 
     analysis = make_analysis(policies=runs, cohort=cohort, plots_dir=tmp_path)
@@ -88,6 +95,7 @@ def test_every_stage_runs_and_writes_its_artifacts(tmp_path):
         "distribution_tests.csv",
         "activation_timing_metrics.csv",
     } <= written
+    assert ("fatigue_metrics.csv" in written) == (importlib.util.find_spec("myo_sim") is not None)
 
 
 def test_a_population_only_analysis_skips_the_subject_split(tmp_path):
