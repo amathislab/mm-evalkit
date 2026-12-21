@@ -6,19 +6,18 @@ difference curves and writes the results:
 
 * Subject-matched runs use ``d_s(t) = policy_s(t) - human_s(t)`` for the subjects
   present in both. Population runs use ``d_s(t) = policy(t) - human_s(t)`` over
-  all human units of the selection (subjects, or row positions for a
-  population-only dataset).
+  all human units of the selection (subject ids, or row positions when the cohort
+  lists no subjects).
 * Joint angles are compared in degrees. Muscle curves of both sides are
   peak-normalized per channel first, because activations and EMG have different
   scales. A subject whose policy or human curve is silent in a channel is skipped
   for that channel.
 * Muscle curves are tested in subject-matched mode only. In population mode the
-  policy curve is a mean over subjects, and peak normalization of a mean differs
-  from the mean of peak-normalized curves. Each human curve is normalized alone.
-  The difference curves then contain an offset that is independent of the policy,
-  and a policy equal to the human mean was flagged in every channel in a
-  simulation. Peak normalization by the human mean reduced but did not remove the
-  false positives (16.5 % at 30 subjects).
+  policy curve is a mean over subjects, and each human curve is normalized alone.
+  Peak normalization of a mean differs from the mean of peak-normalized curves when
+  subjects peak at different cycle points. The mean difference curve is then nonzero
+  for a policy that equals the human mean, so the test rejects a perfect policy once
+  the cohort is large enough.
 * A channel with fewer than ``MIN_SUBJECTS`` usable subjects, or with zero
   variance at every cycle point, is not tested.
 * The cluster test controls the error over cycle points within a channel. The

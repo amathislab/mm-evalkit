@@ -109,9 +109,9 @@ class HumanCohort:
     def unit_ids(self) -> list[int]:
         """One id per row of ``joint_data`` and ``muscle_data``.
 
-        Subject ids when the dataset has them. A population-only dataset such as
-        Wang has profiles of distinct subjects without ids that match the policy
-        subjects, so its rows are identified by their position.
+        Subject ids when the cohort lists its subjects, and row positions
+        otherwise. The ids of a population-only dataset such as Wang never match
+        policy subjects.
         """
         return [int(subject) for subject in self.subjects] if self.subjects else list(range(self.n_subjects))
 

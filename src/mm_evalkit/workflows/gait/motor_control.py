@@ -7,8 +7,8 @@ Each measure uses the unit that the human data provide:
 * Co-contraction and synergies use the subject-mean activation profile of each
   policy subject and the subject-mean EMG profile of the matching human subject. A
   population-only dataset scores the policy population profile against every human
-  profile. Its human rows are identified by position
-  (:attr:`~mm_evalkit.workflows.gait.state.HumanCohort.unit_ids`).
+  profile. Human rows carry the subject id, or the row position when the cohort
+  lists no subjects (:attr:`~mm_evalkit.workflows.gait.state.HumanCohort.unit_ids`).
 * Policy activations of a muscle whose peak stays below :data:`ACTIVATION_FLOOR`
   (1 % of maximal activation) are set to zero first. Peak normalization would
   otherwise scale a near-silent muscle to the range of an active one.

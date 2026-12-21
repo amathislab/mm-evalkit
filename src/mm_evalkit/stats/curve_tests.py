@@ -46,8 +46,8 @@ Parameters
   (:func:`min_attainable_p`). A Holm family of ``m`` channels can reach
   ``p_holm < 0.05`` only if ``m * min_p < 0.05``. The largest such family is 1, 3,
   6, 12, 25, and 49 channels for 6, 7, 8, 9, 10, and 11 or more subjects. At
-  10000 permutations a channel took 2.5 to 4 s for 14 or more subjects, which
-  multiplies over channels, policies, and gait selections.
+  10000 permutations one channel takes several seconds, which multiplies over
+  channels, policies, and gait selections.
 * Fewer than ``MIN_SUBJECTS = 6`` subjects are not tested. With 5 subjects the
   exact test has 16 sign patterns, so no cluster can reach p < 0.05. A curve is
   untestable if every point has zero variance (:func:`is_testable`).

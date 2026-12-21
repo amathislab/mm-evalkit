@@ -11,8 +11,8 @@ A population run compares the policy population profile with the mean human prof
 Both are averages across subjects, so their on and off phases are widened by the
 same kind of between-subject timing variability. Comparing the policy average with
 each individual human would widen only the policy side. Population rows are
-descriptive and have no test. A population-only dataset such as Wang has no subject
-ids, so its human rows are identified by position
+descriptive and have no test. Human rows carry the subject id, or the row position
+when the cohort lists no subjects
 (:attr:`~mm_evalkit.workflows.gait.state.HumanCohort.unit_ids`).
 
 Every value is computed at the thresholds :data:`THRESHOLDS` (10, 20, and 30 % of the

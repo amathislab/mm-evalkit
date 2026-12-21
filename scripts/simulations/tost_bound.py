@@ -14,7 +14,7 @@ conservative level). The first is half the sample SD with TOST at alpha 0.05. Th
 second is :func:`~mm_evalkit.workflows.gait.motor_control.equivalence_bound` with
 TOST at ``TOST_ALPHA``. Each value is the share of datasets declared equivalent.
 
-Run from the repository root (about 10 minutes with the defaults):
+Run from the repository root (about 2 minutes with the defaults):
 
     python scripts/simulations/tost_bound.py
 """

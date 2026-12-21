@@ -211,9 +211,9 @@ Curve tests skip channels with fewer than 6 subjects, where the exact sign-flip
 test cannot reach p < 0.05. A Holm family of `m` channels can reach
 `p_holm < 0.05` only if `m` times the smallest attainable p is below 0.05. This
 allows 1, 3, 6, 12, 25, and 49 channels for 6, 7, 8, 9, 10, and 11 or more
-subjects. The noise ceiling is reported as a band without an interval. Its
-bootstrap reruns the ceiling on every resample, which took 9.5 s per resample
-for 120 subjects. Distribution tests need 7 subjects. Swapping every pair leaves
+subjects. The noise ceiling is reported as a band without an interval. A
+bootstrap interval would rerun the ceiling on every resample, which takes
+several seconds per resample for 120 subjects. Distribution tests need 7 subjects. Swapping every pair leaves
 the energy statistic unchanged, so the smallest p is `2 ** -(n - 1)`.
 Activation timing uses profiles averaged over cycles. Bogey, Barnes & Perry (1992)
 found that timing read from a plain ensemble average differs from
