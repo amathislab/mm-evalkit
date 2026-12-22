@@ -14,9 +14,9 @@ from mm_evalkit.cli import main as cli_main
 
 def test_registry_exposes_supported_research_datasets():
     adapters = registry.registered_datasets()
-    assert [adapter.name for adapter in adapters] == ["gait120", "wang", "ultra-mocap"]
-    assert [adapter.workflow for adapter in adapters] == ["gait", "gait", "bimanual"]
-    assert [adapter.body_model for adapter in adapters] == ["fullbody", "fullbody", "bimanual"]
+    assert [adapter.name for adapter in adapters] == ["gait120", "wang", "ultra-mocap", "gaze"]
+    assert [adapter.workflow for adapter in adapters] == ["gait", "gait", "bimanual", "gaze"]
+    assert [adapter.body_model for adapter in adapters] == ["fullbody", "fullbody", "bimanual", "eyes"]
 
 
 def test_registry_targets_public_workflow_entrypoints():
@@ -25,6 +25,7 @@ def test_registry_targets_public_workflow_entrypoints():
         ("mm_evalkit.workflows.gait", "gait120_main"),
         ("mm_evalkit.workflows.gait", "wang_main"),
         ("mm_evalkit.workflows.bimanual", "main"),
+        ("mm_evalkit.workflows.gaze", "main"),
     }
 
 

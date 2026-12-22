@@ -23,6 +23,7 @@ reliability, and RSA noise ceilings where the dataset supports them.
 | Gait120 | `gait` | Subject and gait cycle |
 | Wang | `gait` | Population gait profile |
 | ULTRA-MoCap | `bimanual` | Subject, movement, and trial |
+| [Gaze recordings](GAZE.md) | `gaze` | Participant, session, episode, and trial |
 
 The Gait120 workflow evaluates all three benchmark levels over one retained
 subject cohort.
@@ -40,7 +41,7 @@ CLI / Python API
 registry and validated configuration
        |
        v
-workflows/        gait and bimanual orchestration
+workflows/        gait, bimanual and gaze orchestration
        |
        +-------------------+
        v                   v

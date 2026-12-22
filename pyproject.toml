@@ -63,6 +63,7 @@ Preprint = "https://arxiv.org/abs/2603.25544"
 mm-evalkit = "mm_evalkit.cli:main"
 
 [project.entry-points."mm_evalkit.datasets"]
+gaze = "mm_evalkit.workflows.gaze:main"
 gait120 = "mm_evalkit.workflows.gait:gait120_main"
 wang = "mm_evalkit.workflows.gait:wang_main"
 ultra-mocap = "mm_evalkit.workflows.bimanual:main"

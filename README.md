@@ -48,6 +48,10 @@ Synchronized visualization requires the `render` extra:
 python -m pip install 'mm-evalkit[render]'
 ```
 
+## Gaze prediction
+
+The [gaze workflow](GAZE.md) compares timestamped predictions with recorded combined gaze. It accepts a common CSV schema, OpenXR view coordinates, Unity board recordings and [GazeBaseVR](https://doi.org/10.6084/m9.figshare.21308391.v2). The workflow exports a separate stimulus for external policies. Run `mm-evalkit evaluate gaze --help` for the available controls and reporting options.
+
 ## Configure data paths
 
 ```bash
