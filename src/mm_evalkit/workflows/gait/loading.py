@@ -105,6 +105,7 @@ def load_gait_analysis(config: FullBodyConfig) -> GaitAnalysis:
         expected_joint_width=len(joint_names_myo) + 6,
         expected_activation_width=len(muscle_names_myo),
         expected_motion_group=config.motion_set_name,
+        expected_muscle_names=tuple(muscle_names_myo),
     )
     policies = [
         policy_data.load_policy_run(

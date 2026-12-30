@@ -160,6 +160,7 @@ def extract_trajectory_data(
         expected_joint_names=tuple(joint_names_myo),
         expected_joint_width=len(joint_names_myo) + 6,
         expected_activation_width=len(muscle_names_myo),
+        expected_muscle_names=tuple(muscle_names_myo),
     )
     activation_phase = activation_sample_phase(policy_traj)
     all_joint_gaits_myo = []

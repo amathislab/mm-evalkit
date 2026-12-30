@@ -557,6 +557,27 @@ def test_fullbody_rollout_schema_is_validated_before_segmentation():
         )
 
 
+def test_fullbody_rollout_rejects_reordered_muscle_names():
+    archive = _rollout_archive()
+    expected = tuple(f"m{index}" for index in range(12))
+
+    def validate():
+        return validate_rollout_archive(
+            archive,
+            "rollout.npz",
+            subject_based=False,
+            motion_count=None,
+            expected_muscle_names=expected,
+        )
+
+    assert validate() == 1
+    archive["muscle_names"] = np.array(expected)
+    assert validate() == 1
+    archive["muscle_names"] = np.array(expected[::-1])
+    with pytest.raises(ValueError, match="muscle_names do not match"):
+        validate()
+
+
 def test_fullbody_rollout_rejects_wrong_motion_identity_and_time_axis():
     archive = _rollout_archive()
     archive["episode_0_traj_id"] = np.array(3)

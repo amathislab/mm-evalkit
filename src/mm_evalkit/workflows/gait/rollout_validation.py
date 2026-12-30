@@ -127,6 +127,7 @@ def validate_rollout_archive(
     expected_joint_names: tuple[str, ...] | None = None,
     expected_joint_width: int | None = None,
     expected_activation_width: int | None = None,
+    expected_muscle_names: tuple[str, ...] | None = None,
 ) -> int:
     """Validate the exported coordinate system and return ``n_episodes``.
 
@@ -160,6 +161,9 @@ def validate_rollout_archive(
         raise ValueError(f"Rollout archive {source} joint_names must be non-empty and unique.")
     if expected_joint_names is not None and joint_names != expected_joint_names:
         raise ValueError(f"Rollout archive {source} joint_names do not match the MyoFullBody model.")
+    if expected_muscle_names is not None and "muscle_names" in archive:
+        if _string_vector(archive, "muscle_names", source) != expected_muscle_names:
+            raise ValueError(f"Rollout archive {source} muscle_names do not match the MyoFullBody model.")
 
     required = [f"episode_{episode}_{field}" for episode in range(n_episodes) for field in EPISODE_FIELDS]
     missing = [key for key in required if key not in archive]
@@ -280,6 +284,7 @@ def validate_policy_rollouts(
     expected_joint_names: tuple[str, ...],
     expected_joint_width: int,
     expected_activation_width: int,
+    expected_muscle_names: tuple[str, ...] | None = None,
     expected_motion_group: str | None,
 ) -> None:
     """Require every policy to use the same ordered reference cohort.
@@ -305,6 +310,7 @@ def validate_policy_rollouts(
                 expected_joint_names=expected_joint_names,
                 expected_joint_width=expected_joint_width,
                 expected_activation_width=expected_activation_width,
+                expected_muscle_names=expected_muscle_names,
             )
             motion_group = _optional_string_scalar(
                 archive,
